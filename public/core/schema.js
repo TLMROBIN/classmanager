@@ -170,6 +170,7 @@
             penaltyDecayAmount: 10,
             sanRecoveryAmount: 1,
             homeworkPenalty: 1,
+            homeworkRepresentativeBonus: 1,
             runningExerciseAbsentPenalty: 1,
             runningExercisePresentBonus: 1,
             runningExerciseCommissionerStudentId: null,
@@ -410,6 +411,12 @@
                 const homeworkPenalty = Number(userConfig.points.homeworkPenalty);
                 if (Number.isFinite(homeworkPenalty) && homeworkPenalty >= 0) {
                     merged.points.homeworkPenalty = homeworkPenalty;
+                }
+            }
+            if (userConfig.points.homeworkRepresentativeBonus !== undefined) {
+                const representativeBonus = Number(userConfig.points.homeworkRepresentativeBonus);
+                if (Number.isFinite(representativeBonus) && representativeBonus >= 0) {
+                    merged.points.homeworkRepresentativeBonus = representativeBonus;
                 }
             }
             if (userConfig.points.runningExerciseAbsentPenalty !== undefined) {

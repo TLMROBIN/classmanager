@@ -57,6 +57,9 @@
             const homeworkPenalty = Number.isFinite(Number(systemConfig.points?.homeworkPenalty))
                 ? Math.max(0, Number(systemConfig.points.homeworkPenalty))
                 : 1;
+            const homeworkRepresentativeBonus = Number.isFinite(Number(systemConfig.points?.homeworkRepresentativeBonus))
+                ? Math.max(0, Number(systemConfig.points.homeworkRepresentativeBonus))
+                : 1;
             const isVisible = isOpen;
 
             return h("div", { className: "bg-white p-4 rounded-xl shadow-sm border space-y-4" },
@@ -109,6 +112,32 @@
                                     updateSystemConfig(config, setConfig, sc => ({
                                         ...sc,
                                         points: { ...(sc.points || {}), homeworkPenalty: value }
+                                    }));
+                                }
+                            }),
+                            h("span", { className: "text-sm text-gray-600" }, "分")
+                        )
+                    ),
+                    h("div", { className: "flex flex-col gap-2 rounded-lg border bg-gray-50 p-3 sm:flex-row sm:items-center sm:justify-between" },
+                        h("div", null,
+                            h("label", { htmlFor: "homework-representative-bonus", className: "text-sm font-medium text-gray-800" }, "课代表登记作业加分"),
+                            h("p", { className: "mt-1 text-xs text-gray-500" }, "每次完成作业登记后，所选学科的课代表按此分值加分；设为 0 可关闭奖励。")
+                        ),
+                        h("div", { className: "flex items-center gap-2" },
+                            h("input", {
+                                id: "homework-representative-bonus",
+                                type: "number",
+                                min: 0,
+                                step: "any",
+                                className: "w-28 rounded border bg-white p-2 text-sm",
+                                'aria-label': "课代表登记作业加分分值",
+                                value: homeworkRepresentativeBonus,
+                                onChange: e => {
+                                    const value = Number(e.target.value);
+                                    if (!Number.isFinite(value) || value < 0) return;
+                                    updateSystemConfig(config, setConfig, sc => ({
+                                        ...sc,
+                                        points: { ...(sc.points || {}), homeworkRepresentativeBonus: value }
                                     }));
                                 }
                             }),

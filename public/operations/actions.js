@@ -253,13 +253,15 @@
             const subjectConfig = (Array.isArray(subjectsConfig) ? subjectsConfig : []).find(subject => subject.name === hwSubject);
             const representatives = subjectConfig?.representatives || [];
             const homeworkPenalty = (systemConfig.points || {}).homeworkPenalty ?? 1;
+            const homeworkRepresentativeBonus = (systemConfig.points || {}).homeworkRepresentativeBonus ?? 1;
             const updates = buildHomeworkUpdates({
                 hwSubject,
                 dateVal,
                 hwSelectedIds,
                 representatives,
                 studentMap,
-                homeworkPenalty
+                homeworkPenalty,
+                homeworkRepresentativeBonus
             });
 
             if (updates.length === 0) {
@@ -272,7 +274,8 @@
                 hwSelectedIds,
                 representatives,
                 studentMap,
-                homeworkPenalty
+                homeworkPenalty,
+                homeworkRepresentativeBonus
             });
 
             if (!await requestOperationConfirmation({

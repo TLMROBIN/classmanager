@@ -34,9 +34,10 @@
         });
     };
 
-    const buildHomeworkUpdates = ({ hwSubject, dateVal, hwSelectedIds, representatives, studentMap, homeworkPenalty = 1 }) => {
+    const buildHomeworkUpdates = ({ hwSubject, dateVal, hwSelectedIds, representatives, studentMap, homeworkPenalty = 1, homeworkRepresentativeBonus = 1 }) => {
         const updates = [];
         const penalty = Number.isFinite(Number(homeworkPenalty)) ? Math.max(0, Number(homeworkPenalty)) : 1;
+        const representativeBonus = Number.isFinite(Number(homeworkRepresentativeBonus)) ? Math.max(0, Number(homeworkRepresentativeBonus)) : 1;
 
         Array.from(hwSelectedIds || []).forEach(id => {
             if (penalty === 0) return;
@@ -51,10 +52,10 @@
         });
 
         (Array.isArray(representatives) ? representatives : []).forEach(repId => {
-            if (!repId || !studentMap.has(String(repId))) return;
+            if (!repId || representativeBonus === 0 || !studentMap.has(String(repId))) return;
             updates.push({
                 id: repId,
-                val: 1,
+                val: representativeBonus,
                 reason: `${hwSubject}作业登记 ${dateVal}`,
                 type: 'bonus',
                 scene: "班级",
@@ -65,8 +66,9 @@
         return updates;
     };
 
-    const buildHomeworkConfirmMessage = ({ hwSubject, dateVal, hwSelectedIds, representatives, studentMap, homeworkPenalty = 1 }) => {
+    const buildHomeworkConfirmMessage = ({ hwSubject, dateVal, hwSelectedIds, representatives, studentMap, homeworkPenalty = 1, homeworkRepresentativeBonus = 1 }) => {
         const penalty = Number.isFinite(Number(homeworkPenalty)) ? Math.max(0, Number(homeworkPenalty)) : 1;
+        const representativeBonus = Number.isFinite(Number(homeworkRepresentativeBonus)) ? Math.max(0, Number(homeworkRepresentativeBonus)) : 1;
         const repNames = (Array.isArray(representatives) ? representatives : [])
             .map(repId => studentMap.get(String(repId))?.name || '')
             .filter(Boolean)
@@ -87,7 +89,9 @@
         }
 
         if (repNames) {
-            confirmMsg += `课代表加分：${repNames} (+1分)`;
+            confirmMsg += representativeBonus > 0
+                ? `课代表加分：${repNames} (+${representativeBonus}分)`
+                : `课代表加分：已关闭（${repNames}不加分）`;
         }
 
         return confirmMsg;
