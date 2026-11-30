@@ -1018,6 +1018,7 @@
                 persistData,
                 persistDataPatch,
                 persistManagedPatch,
+                fetchFromServer,
                 fetchAttendanceData,
                 realDataReady,
                 handleAttendanceCheckIn,
