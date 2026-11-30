@@ -156,6 +156,10 @@
             } = params || {};
 
             const isSavingRef = useRef(false);
+            const saveQueueRef = useRef(Promise.resolve());
+            const pendingSaveCountRef = useRef(0);
+            const saveGenerationRef = useRef(0);
+            const lastLocalSaveRef = useRef({ revision: 0, updatedAt: 0 });
             const isDirtyRef = useRef(false);
             const retryTimerRef = useRef(null);
             const serverMetaRef = useRef({ updatedAt: 0 });
@@ -164,6 +168,8 @@
             const skipMainAutosaveRef = useRef(false);
             const skipBattleAutosaveRef = useRef(false);
             const mainAutosaveSnapshotRef = useRef(null);
+            const battleAutosaveSnapshotRef = useRef(null);
+            const pendingMainPatchRef = useRef({});
             const latestSyncStateRef = useRef({
                 students: [],
                 studentProfiles: buildNormalizedStudentProfiles(),
@@ -312,6 +318,7 @@
             const applyAttendanceServerPayload = useCallback((data, options = {}) => {
                 const safe = data || {};
                 const updatedAt = Number(safe.updatedAt) || Number(safe.__meta?.updatedAt) || 0;
+                if (updatedAt > 0 && updatedAt < Number(serverMetaRef.current.updatedAt || 0)) return;
                 if (updatedAt > 0) updateServerMeta(updatedAt);
                 const partial = {};
                 if (Object.prototype.hasOwnProperty.call(safe, 'attendanceRecords')) partial.attendanceRecords = safe.attendanceRecords;
@@ -455,6 +462,7 @@
 
                 if (!isAuto) setSyncStatus('unsaved');
 
+                const readRevision = lastLocalSaveRef.current.revision;
                 try {
                     const res = await fetch(apiUrl, {
                         headers: {
@@ -478,6 +486,9 @@
                     if (data && Object.keys(data).length > 0) {
                         const normalized = normalizeFullData(data);
                         const remoteTs = Number(normalized.__meta.updatedAt) || 0;
+                        if (readRevision !== lastLocalSaveRef.current.revision || remoteTs < Number(serverMetaRef.current.updatedAt || 0)) {
+                            return { skipped: true, reason: 'stale-response' };
+                        }
                         markInitialServerSyncDone(remoteTs);
                         skipMainAutosaveRef.current = true;
                         skipBattleAutosaveRef.current = true;
@@ -526,11 +537,10 @@
                 }
             }, []);
 
-            const savePayloadToServer = useCallback(async (payload, nowTs) => {
+            const sendPayloadToServer = useCallback(async (payload, nowTs) => {
                 const apiUrl = getApiUrl();
                 if (!apiUrl) {
                     setSyncStatus('error');
-                    isSavingRef.current = false;
                     throw new Error('SERVER_UNAVAILABLE');
                 }
                 try {
@@ -550,9 +560,16 @@
                         throw new Error(data?.code || 'TEST_SESSION_INVALID');
                     }
                     if (res.status === 409) {
+                        if (data?.code && data.code !== 'DATA_CONFLICT') {
+                            setSyncStatus('unsaved');
+                            const msg = data?.error || '数据校验冲突，请核对后再保存';
+                            alert(msg);
+                            const domainErr = new Error(msg);
+                            domainErr.code = data.code;
+                            throw domainErr;
+                        }
                         const serverUpdatedAt = Number(data?.serverUpdatedAt) || 0;
                         if (serverUpdatedAt > 0) serverMetaRef.current = { updatedAt: serverUpdatedAt };
-                        isSavingRef.current = false;
                         try {
                             const refreshResult = await fetchFromServerCore({
                                 isAuto: true,
@@ -582,19 +599,53 @@
                     const savedUpdatedAt = Number(data?.updatedAt) || nowTs;
                     markInitialServerSyncDone(savedUpdatedAt);
                     setSyncStatus('saved');
-                    isSavingRef.current = false;
                     return { success: true, updatedAt: savedUpdatedAt };
                 } catch (err) {
                     if (err?.message === 'DATA_CONFLICT') throw err;
                     if (err?.message === 'TEST_SESSION_INVALID' || err?.message === 'TEST_SESSION_EXPIRED') {
-                        isSavingRef.current = false;
                         return { skipped: true, reason: 'test-session-invalid' };
                     }
                     setSyncStatus('unsaved');
-                    isSavingRef.current = false;
                     throw err;
                 }
             }, [fetchFromServerCore, setSyncStatus]);
+
+            const savePayloadToServer = useCallback((payload, nowTs) => {
+                const generation = saveGenerationRef.current;
+                const revision = lastLocalSaveRef.current.revision;
+                pendingSaveCountRef.current += 1;
+                isSavingRef.current = true;
+                const save = saveQueueRef.current.then(async () => {
+                    if (generation !== saveGenerationRef.current) {
+                        throw new Error('SAVE_QUEUE_INVALIDATED');
+                    }
+                    // 同一页面的保存按顺序提交，使用前一次成功提交后的版本。
+                    if (revision !== lastLocalSaveRef.current.revision) {
+                        payload.__meta.baseUpdatedAt = lastLocalSaveRef.current.updatedAt;
+                    }
+                    payload.__meta.updatedAt = Math.max(nowTs, payload.__meta.baseUpdatedAt + 1);
+                    try {
+                        const result = await sendPayloadToServer(payload, nowTs);
+                        if (result?.success) {
+                            lastLocalSaveRef.current = {
+                                revision: lastLocalSaveRef.current.revision + 1,
+                                updatedAt: result.updatedAt
+                            };
+                        } else {
+                            saveGenerationRef.current += 1;
+                        }
+                        return result;
+                    } catch (error) {
+                        saveGenerationRef.current += 1;
+                        throw error;
+                    }
+                });
+                saveQueueRef.current = save.catch(() => {});
+                return save.finally(() => {
+                    pendingSaveCountRef.current -= 1;
+                    isSavingRef.current = pendingSaveCountRef.current > 0;
+                });
+            }, [sendPayloadToServer]);
 
             const persistDataPatch = useCallback((partialData, options = {}) => {
                 const suppressFollowupAutoSave = options?.suppressFollowupAutoSave === true;
@@ -611,7 +662,6 @@
                         skipMainAutosaveRef.current = true;
                     }
                 }
-                isSavingRef.current = true;
                 const nowTs = getNow().getTime();
                 const fullData = buildCurrentFullData(partialData || {});
                 const normalizedInput = normalizeFullData(fullData);
@@ -683,7 +733,6 @@
             }, [buildCurrentFullData, students, studentProfiles, battle, examArchives, savePayloadToServer, protectTreasureDomainForPersistence]);
 
             const persistData = useCallback((fullData) => {
-                isSavingRef.current = true;
                 const nowTs = getNow().getTime();
                 const mergedFullData = buildCurrentFullData(fullData || {});
                 const normalizedInput = normalizeFullData(mergedFullData);
@@ -803,6 +852,7 @@
                 };
                 if (!localHydrationDone || !changed) return;
 
+                saveGenerationRef.current += 1;
                 serverMetaRef.current = { updatedAt: 0 };
                 initialServerSyncDoneRef.current = false;
                 setRealDataReady(!getApiUrl());
@@ -897,15 +947,14 @@
                 if (skipMainAutosaveRef.current) {
                     skipMainAutosaveRef.current = false;
                     mainAutosaveSnapshotRef.current = currentMainAutosaveSnapshot;
+                    pendingMainPatchRef.current = {};
                     isDirtyRef.current = false;
                     return undefined;
                 }
                 const patch = buildMainAutosavePatch(mainAutosaveSnapshotRef.current, currentMainAutosaveSnapshot);
                 mainAutosaveSnapshotRef.current = currentMainAutosaveSnapshot;
-                if (!patch) {
-                    isDirtyRef.current = false;
-                    return undefined;
-                }
+                Object.assign(pendingMainPatchRef.current, patch);
+                if (Object.keys(pendingMainPatchRef.current).length === 0) return undefined;
                 isDirtyRef.current = true;
 
                 if (getApiUrl() && !initialServerSyncDoneRef.current) {
@@ -914,7 +963,9 @@
                 }
 
                 const saveData = () => {
-                    persistDataPatch(patch).then(() => {
+                    const pendingPatch = pendingMainPatchRef.current;
+                    pendingMainPatchRef.current = {};
+                    persistDataPatch(pendingPatch).then(() => {
                         isDirtyRef.current = false;
                     }).catch(() => {
                         isDirtyRef.current = false;
@@ -927,9 +978,14 @@
 
             useEffect(() => {
                 if (!localHydrationDone) return undefined;
+                const previous = battleAutosaveSnapshotRef.current;
                 if (skipBattleAutosaveRef.current) {
+                    battleAutosaveSnapshotRef.current = { battle, examArchives };
                     skipBattleAutosaveRef.current = false;
                     isDirtyRef.current = false;
+                    return undefined;
+                }
+                if (previous?.battle === battle && previous?.examArchives === examArchives) {
                     return undefined;
                 }
                 isDirtyRef.current = true;
@@ -940,6 +996,7 @@
                 }
 
                 const saveBattleDomain = () => {
+                    battleAutosaveSnapshotRef.current = { battle, examArchives };
                     persistDataPatch({
                         battle,
                         examArchives
