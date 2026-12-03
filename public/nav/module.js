@@ -28,6 +28,8 @@
                 { id: 'pet', label: '宠物', icon: 'heart', requiresFeature: 'pet' },
                 { id: 'treasure', label: '藏宝阁', icon: 'gift' },
                 { id: 'profile', label: '头像', icon: 'smile' },
+                // 阶段 1 上线期间暂时隐藏「三端」入口（模块与接口保留）
+                // { id: 'terminals', label: '三端', icon: 'monitor' },
                 { id: 'settings', label: '维护', icon: 'menu' }
             ].filter(item => {
                 if (item.requiresFeature === 'battle') return battleEnabled;

@@ -71,26 +71,127 @@
         return record;
     };
 
+    const resolveExamImportRows = (rows, students) => {
+        const studentList = Array.isArray(students) ? students : [];
+        const byStudentNoList = new Map();
+        const byNameList = new Map();
+        const conflictStudentNos = new Set();
+        studentList.forEach((item) => {
+            if (!item || typeof item !== 'object') return;
+            const no = String(item.studentNo ?? '').trim();
+            const conflictNo = String(item.legacyConflictStudentNo ?? '').trim();
+            const name = String(item.name || '').trim();
+            if (no) {
+                if (!byStudentNoList.has(no)) byStudentNoList.set(no, []);
+                byStudentNoList.get(no).push(item);
+            }
+            if (conflictNo) {
+                conflictStudentNos.add(conflictNo);
+            }
+            if (name) {
+                if (!byNameList.has(name)) byNameList.set(name, []);
+                byNameList.get(name).push(item);
+            }
+        });
+
+        const records = {};
+        const ranks = {};
+        const missingNames = [];
+        const conflictErrors = [];
+        const seenStudentRows = new Map();
+
+        (Array.isArray(rows) ? rows : []).forEach((row, idx) => {
+            const excelRowNo = idx + 2;
+            const studentName = String(row?.['姓名'] || '').trim();
+            const studentNo = String(row?.['学号'] ?? row?.studentNo ?? '').trim();
+            if (!studentName && !studentNo) return;
+
+            let matchedStudent = null;
+            if (studentNo) {
+                if (conflictStudentNos.has(studentNo)) {
+                    conflictErrors.push(`第 ${excelRowNo} 行学号“${studentNo}”存在未解决的历史重号冲突，请先在名单设置中修正冲突学号后再导入成绩`);
+                    return;
+                }
+                const matchesByNo = byStudentNoList.get(studentNo) || [];
+                if (matchesByNo.length > 1) {
+                    conflictErrors.push(`第 ${excelRowNo} 行学号“${studentNo}”在班级名单中存在多个匹配，请先核对学号`);
+                    return;
+                }
+                if (matchesByNo.length === 1) {
+                    const candidate = matchesByNo[0];
+                    if (studentName && String(candidate.name || '').trim() !== studentName) {
+                        conflictErrors.push(`第 ${excelRowNo} 行“${studentName}”与学号“${studentNo}”（对应“${candidate.name}”）不一致`);
+                        return;
+                    }
+                    matchedStudent = candidate;
+                } else {
+                    missingNames.push(`${studentName || '未填姓名'}(学号:${studentNo})`);
+                    return;
+                }
+            } else {
+                const matchesByName = byNameList.get(studentName) || [];
+                if (matchesByName.length > 1) {
+                    conflictErrors.push(`第 ${excelRowNo} 行“${studentName}”存在 ${matchesByName.length} 名同名学生，请在“学号”列填写学号后重新导入`);
+                    return;
+                }
+                if (matchesByName.length === 1) {
+                    matchedStudent = matchesByName[0];
+                } else {
+                    missingNames.push(studentName);
+                    return;
+                }
+            }
+
+            const studentKey = matchedStudent?.id != null ? String(matchedStudent.id) : '';
+            if (!studentKey) {
+                conflictErrors.push(`第 ${excelRowNo} 行匹配到的学生缺少系统标识，无法绑定成绩`);
+                return;
+            }
+            if (seenStudentRows.has(studentKey)) {
+                conflictErrors.push(`第 ${excelRowNo} 行与第 ${seenStudentRows.get(studentKey)} 行重复对应同一学生“${matchedStudent.name}（${studentNo || studentKey}）”`);
+                return;
+            }
+            seenStudentRows.set(studentKey, excelRowNo);
+
+            const record = buildRecordFromRow(row);
+            records[studentKey] = record;
+            ranks[studentKey] = {
+                c: record.totalClassRank,
+                g: record.totalGradeRank
+            };
+        });
+
+        return {
+            records,
+            ranks,
+            missingNames,
+            conflictErrors,
+            importedCount: Object.keys(records).length
+        };
+    };
+
     const buildImportTemplateWorkbook = (students, getTodayStr) => {
-        const rows = [EXAM_IMPORT_HEADERS];
+        const headers = ['姓名', '学号', ...EXAM_IMPORT_COLUMNS.map(column => column.header)];
+        const rows = [headers];
         (Array.isArray(students) ? students : []).forEach(student => {
-            rows.push([student.name || '', ...EXAM_IMPORT_COLUMNS.map(() => '')]);
+            rows.push([student.name ?? '', student.studentNo ?? '', ...EXAM_IMPORT_COLUMNS.map(() => '')]);
         });
 
         const templateSheet = XLSX.utils.aoa_to_sheet(rows);
         templateSheet['!cols'] = [
             { wch: 12 },
+            { wch: 14 },
             ...EXAM_IMPORT_COLUMNS.map(column => ({ wch: Math.max(12, column.header.length + 2) }))
         ];
 
         const guideSheet = XLSX.utils.aoa_to_sheet([
             ['说明', '内容'],
             ['模板生成日期', getTodayStr()],
-            ['填写规则', '第一列“姓名”请与系统学生姓名保持一致；其余列允许留空，留空代表缺考或暂无数据。'],
+            ['填写规则', '“姓名”请与系统学生姓名保持一致；“学号”用于区分同名学生，存在同名时必须填写；其余列允许留空。'],
             ['排名规则', '系统会使用“总分(年级排名)”和“总分(班级排名)”作为总排名字段。'],
             ['支持格式', '仅支持 .xlsx / .xls，默认读取第一个工作表。']
         ]);
-        guideSheet['!cols'] = [{ wch: 18 }, { wch: 72 }];
+        guideSheet['!cols'] = [{ wch: 18 }, { wch: 76 }];
 
         const workbook = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(workbook, templateSheet, '考试成绩模板');
@@ -98,7 +199,7 @@
         return workbook;
     };
 
-    window.createExamArchivesView = function createExamArchivesView(deps) {
+    const createExamArchivesViewImpl = function createExamArchivesView(deps) {
         const {
             h,
             useState,
@@ -203,27 +304,17 @@
                         return;
                     }
 
-                    const records = {};
-                    const ranks = {};
-                    const missingNames = [];
+                    const resolved = resolveExamImportRows(rows, students);
+                    if (resolved.conflictErrors.length > 0) {
+                        const preview = resolved.conflictErrors.slice(0, 6).join('\n');
+                        const extra = resolved.conflictErrors.length > 6
+                            ? `\n...其余 ${resolved.conflictErrors.length - 6} 处冲突`
+                            : '';
+                        alert(`导入已中止，请先处理姓名/学号冲突：\n${preview}${extra}`);
+                        return;
+                    }
 
-                    rows.forEach(row => {
-                        const studentName = String(row['姓名'] || '').trim();
-                        if (!studentName) return;
-                        const student = (Array.isArray(students) ? students : []).find(item => item.name === studentName);
-                        if (!student) {
-                            missingNames.push(studentName);
-                            return;
-                        }
-                        const record = buildRecordFromRow(row);
-                        records[student.id] = record;
-                        ranks[student.id] = {
-                            c: record.totalClassRank,
-                            g: record.totalGradeRank
-                        };
-                    });
-
-                    const importedCount = Object.keys(records).length;
+                    const { records, ranks, missingNames, importedCount } = resolved;
                     if (importedCount === 0) {
                         alert('没有匹配到任何学生，请确认姓名列与系统学生名单一致。');
                         return;
@@ -346,4 +437,18 @@
             );
         };
     };
+
+    const apiExports = {
+        EXAM_IMPORT_COLUMNS,
+        EXAM_IMPORT_HEADERS,
+        buildRecordFromRow,
+        resolveExamImportRows
+    };
+    if (typeof window !== 'undefined') {
+        window.ClassManagerExamImportHelpers = apiExports;
+        window.createExamArchivesView = createExamArchivesViewImpl;
+    }
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = apiExports;
+    }
 })();

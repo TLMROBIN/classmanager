@@ -23,8 +23,12 @@ const matchesEventPattern = (pattern, eventName) => {
  */
 const createEventBus = ({ maxHistoryPerClass = 200 } = {}) => {
     const subscriptions = new Set();
-    const historyByClass = new Map();
+    const historyByScope = new Map();
     const limit = Math.max(1, Number(maxHistoryPerClass) || 200);
+
+    const buildScopeKey = (classId, testSessionId = null) => (
+        `${String(classId || '')}::${testSessionId ? String(testSessionId) : 'formal'}`
+    );
 
     const subscribe = (eventName, handler, options = {}) => {
         if (typeof handler !== 'function') {
@@ -33,6 +37,8 @@ const createEventBus = ({ maxHistoryPerClass = 200 } = {}) => {
         const entry = {
             pattern: String(eventName || '*'),
             classId: options.classId ? String(options.classId) : null,
+            hasTestSessionFilter: Object.prototype.hasOwnProperty.call(options, 'testSessionId'),
+            testSessionId: options.testSessionId ? String(options.testSessionId) : null,
             handler
         };
         subscriptions.add(entry);
@@ -41,9 +47,10 @@ const createEventBus = ({ maxHistoryPerClass = 200 } = {}) => {
         };
     };
 
-    const emit = ({ classId, eventName, payload = {}, sourcePluginId = 'core', timestamp = Date.now() }) => {
+    const emit = ({ classId, eventName, payload = {}, sourcePluginId = 'core', timestamp = Date.now(), testSessionId = null }) => {
         const normalizedClassId = String(classId || '');
         const normalizedEventName = String(eventName || '');
+        const normalizedSessionId = testSessionId ? String(testSessionId) : null;
         if (!normalizedClassId || !normalizedEventName) {
             return null;
         }
@@ -54,18 +61,21 @@ const createEventBus = ({ maxHistoryPerClass = 200 } = {}) => {
             eventName: normalizedEventName,
             payload,
             sourcePluginId: String(sourcePluginId || 'core'),
+            testSessionId: normalizedSessionId,
             timestamp: Number.isFinite(Number(timestamp)) ? Number(timestamp) : Date.now()
         };
 
-        const list = historyByClass.get(normalizedClassId) || [];
+        const scopeKey = buildScopeKey(normalizedClassId, normalizedSessionId);
+        const list = historyByScope.get(scopeKey) || [];
         list.unshift(envelope);
         if (list.length > limit) {
             list.length = limit;
         }
-        historyByClass.set(normalizedClassId, list);
+        historyByScope.set(scopeKey, list);
 
         for (const sub of subscriptions) {
             if (sub.classId && sub.classId !== normalizedClassId) continue;
+            if (sub.hasTestSessionFilter && sub.testSessionId !== normalizedSessionId) continue;
             if (!matchesEventPattern(sub.pattern, normalizedEventName)) continue;
             try {
                 sub.handler(envelope);
@@ -77,9 +87,11 @@ const createEventBus = ({ maxHistoryPerClass = 200 } = {}) => {
         return envelope;
     };
 
-    const getRecentEvents = (classId, maxCount = 50) => {
+    const getRecentEvents = (classId, maxCount = 50, options = {}) => {
         const normalizedClassId = String(classId || '');
-        const list = historyByClass.get(normalizedClassId) || [];
+        const normalizedSessionId = options?.testSessionId ? String(options.testSessionId) : null;
+        const scopeKey = buildScopeKey(normalizedClassId, normalizedSessionId);
+        const list = historyByScope.get(scopeKey) || [];
         const count = Math.max(0, Math.min(limit, Number(maxCount) || 50));
         return list.slice(0, count);
     };

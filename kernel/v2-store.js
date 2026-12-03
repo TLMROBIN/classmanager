@@ -77,7 +77,8 @@ const KNOWN_STUDENT_FIELDS = new Set([
     'lastSanRecoveryDate',
     'seatNo',
     'seat_or_no',
-    'studentNo'
+    'studentNo',
+    'legacyConflictStudentNo'
 ]);
 
 const KNOWN_HISTORY_FIELDS = new Set([
@@ -319,7 +320,25 @@ const reconstructStudentFromRow = (row) => {
         student.seat_or_no = row.seat_or_no;
     }
     if (profile.hasStudentNo) {
-        student.studentNo = profile.rawStudentNo !== undefined ? profile.rawStudentNo : row.student_no;
+        if (row.student_no != null && String(row.student_no).trim()) {
+            if (
+                profile.rawStudentNo !== undefined
+                && profile.rawStudentNo !== null
+                && String(profile.rawStudentNo).trim() === String(row.student_no).trim()
+            ) {
+                student.studentNo = profile.rawStudentNo;
+            } else {
+                student.studentNo = row.student_no;
+            }
+        } else if (profile.rawStudentNo != null && String(profile.rawStudentNo).trim()) {
+            student.studentNo = '';
+            student.legacyConflictStudentNo = String(profile.rawStudentNo).trim();
+        } else {
+            student.studentNo = profile.rawStudentNo !== undefined ? profile.rawStudentNo : row.student_no;
+        }
+    }
+    if (profile.legacyConflictStudentNo && !student.legacyConflictStudentNo) {
+        student.legacyConflictStudentNo = String(profile.legacyConflictStudentNo);
     }
 
     if (isPlainObject(profile.extraFields)) {
@@ -373,7 +392,10 @@ const getStudentInternalKey = (student, index) => {
     return `__idx_${index}`;
 };
 
-const buildStudentProfileJson = (student, index) => {
+const buildStudentProfileJson = (student, index, existingProfile = null, options = {}) => {
+    const quarantinedNo = typeof options?.quarantinedStudentNo === 'string' && options.quarantinedStudentNo.trim()
+        ? options.quarantinedStudentNo.trim()
+        : '';
     const hasId = Boolean(student) && Object.prototype.hasOwnProperty.call(student, 'id');
     const legacyId = hasId && student.id != null ? String(student.id) : (hasId && student.id === null ? null : undefined);
     const legacyIdType = !hasId ? 'undefined' : student.id === null ? 'null' : typeof student.id;
@@ -400,6 +422,16 @@ const buildStudentProfileJson = (student, index) => {
                     ? 'empty'
                     : 'string';
 
+    const cleanIncomingStudentNo = student?.studentNo != null ? String(student.studentNo).trim() : '';
+    const conflictStudentNo = quarantinedNo
+        || (!cleanIncomingStudentNo
+            ? (typeof student?.legacyConflictStudentNo === 'string' && student.legacyConflictStudentNo.trim()
+                ? student.legacyConflictStudentNo.trim()
+                : (typeof existingProfile?.legacyConflictStudentNo === 'string' && existingProfile.legacyConflictStudentNo.trim()
+                    ? existingProfile.legacyConflictStudentNo.trim()
+                    : undefined))
+            : undefined);
+
     const profile = {
         legacyId,
         legacyIdType,
@@ -423,7 +455,8 @@ const buildStudentProfileJson = (student, index) => {
         hasSeatNo: Boolean(student) && Object.prototype.hasOwnProperty.call(student, 'seatNo'),
         hasSeatOrNo: Boolean(student) && Object.prototype.hasOwnProperty.call(student, 'seat_or_no'),
         hasStudentNo: Boolean(student) && Object.prototype.hasOwnProperty.call(student, 'studentNo'),
-        rawStudentNo: student?.studentNo,
+        rawStudentNo: quarantinedNo ? '' : student?.studentNo,
+        ...(conflictStudentNo ? { legacyConflictStudentNo: conflictStudentNo } : {}),
         sortOrder: index,
         extraFields: pickExtraFields(student, KNOWN_STUDENT_FIELDS)
     };
@@ -432,17 +465,25 @@ const buildStudentProfileJson = (student, index) => {
 };
 
 const writeStudents = (db, eventBus, classId, incomingStudents, options = {}) => {
-    const { emitEvents = true } = options;
+    const {
+        emitEvents = true,
+        testSessionId = null,
+        allowLegacyDuplicateStudentNo = false
+    } = options;
+    const allowLegacyDuplicate = allowLegacyDuplicateStudentNo === true;
     const list = Array.isArray(incomingStudents) ? incomingStudents : [];
 
     const existingRows = db.prepare(`
-        SELECT ce.id, ce.student_account_id, ce.status, ce.group_id, ce.profile_json, ce.avatar_json
+        SELECT ce.id, ce.student_account_id, ce.status, ce.group_id, ce.profile_json, ce.avatar_json, sa.student_no, sa.name AS account_name
         FROM class_enrollments ce
+        INNER JOIN student_accounts sa ON sa.id = ce.student_account_id
         WHERE ce.class_id = ?
     `).all(classId);
 
     const existingQueuesByKey = new Map();
+    const existingByStudentNo = new Map();
     const previousActiveGroupById = new Map();
+    const statusPriority = { active: 0, pending: 1, archived: 2 };
     existingRows.forEach((row) => {
         const profile = parseJsonSafe(row.profile_json, {});
         const key = profile.legacyId != null ? String(profile.legacyId) : row.student_account_id;
@@ -450,9 +491,105 @@ const writeStudents = (db, eventBus, classId, incomingStudents, options = {}) =>
             existingQueuesByKey.set(key, []);
         }
         existingQueuesByKey.get(key).push(row);
+        if (row.student_no && String(row.student_no).trim()) {
+            const cleanNo = String(row.student_no).trim();
+            const currentBest = existingByStudentNo.get(cleanNo);
+            if (!currentBest || (statusPriority[row.status] ?? 9) < (statusPriority[currentBest.status] ?? 9)) {
+                existingByStudentNo.set(cleanNo, row);
+            }
+        }
         if (row.status === 'active') {
             previousActiveGroupById.set(row.id, row.group_id || null);
         }
+    });
+
+    const createConflictError = (message) => {
+        const err = new Error(message);
+        err.status = 409;
+        err.code = 'STUDENT_NO_CONFLICT';
+        return err;
+    };
+
+    const checkStudentNoTaken = db.prepare('SELECT id FROM student_accounts WHERE student_no = ? LIMIT 1');
+    const preMatchedIds = new Set();
+    const preSeenStudentNos = new Set();
+    const preOccByKey = new Map();
+    const resolvedPlans = list.map((student, index) => {
+        const safeStudent = isPlainObject(student) ? student : {};
+        const key = getStudentInternalKey(safeStudent, index);
+        const occ = preOccByKey.get(key) || 0;
+        preOccByKey.set(key, occ + 1);
+
+        let effectiveStudentNo = safeStudent.studentNo != null && String(safeStudent.studentNo).trim()
+            ? String(safeStudent.studentNo).trim()
+            : null;
+        let quarantinedStudentNo = null;
+        const name = String(safeStudent.name ?? '');
+
+        const quarantineConflict = (message) => {
+            if (!allowLegacyDuplicate) {
+                throw createConflictError(message);
+            }
+            if (!quarantinedStudentNo && effectiveStudentNo) {
+                quarantinedStudentNo = effectiveStudentNo;
+            }
+            effectiveStudentNo = null;
+        };
+
+        if (effectiveStudentNo) {
+            if (preSeenStudentNos.has(effectiveStudentNo)) {
+                quarantineConflict(`导入名单存在重复学号：${effectiveStudentNo}`);
+            }
+            if (effectiveStudentNo) {
+                preSeenStudentNos.add(effectiveStudentNo);
+            }
+        }
+
+        const queue = existingQueuesByKey.get(key);
+        let keyCandidate = null;
+        if (queue) {
+            keyCandidate = queue.find((candidate) => !preMatchedIds.has(candidate.id)) || null;
+        }
+        const noCandidate = effectiveStudentNo ? existingByStudentNo.get(effectiveStudentNo) : null;
+
+        let matchedRow = null;
+        if (noCandidate) {
+            if (preMatchedIds.has(noCandidate.id)) {
+                quarantineConflict(`学号 ${effectiveStudentNo} 存在重复绑定冲突`);
+                matchedRow = keyCandidate || null;
+            } else if (keyCandidate && keyCandidate.id !== noCandidate.id) {
+                quarantineConflict(`学号 ${effectiveStudentNo} 与学生标识 ${key} 分别指向不同在籍档案，请核对后再保存`);
+                matchedRow = keyCandidate;
+            } else {
+                matchedRow = noCandidate;
+            }
+        } else if (keyCandidate) {
+            const keyNo = keyCandidate.student_no ? String(keyCandidate.student_no).trim() : '';
+            if (effectiveStudentNo && keyNo && keyNo !== effectiveStudentNo) {
+                quarantineConflict(`学生“${name || keyCandidate.account_name}”已绑定学号 ${keyNo}，不能直接变更为 ${effectiveStudentNo}`);
+            }
+            matchedRow = keyCandidate;
+        }
+
+        if (effectiveStudentNo) {
+            const taken = checkStudentNoTaken.get(effectiveStudentNo);
+            if (taken && (!matchedRow || taken.id !== matchedRow.student_account_id)) {
+                quarantineConflict(`学号 ${effectiveStudentNo} 已被其他学生档案占用`);
+            }
+        }
+
+        if (matchedRow) {
+            preMatchedIds.add(matchedRow.id);
+        }
+        return {
+            safeStudent,
+            key,
+            occ,
+            rawStudentNo: effectiveStudentNo,
+            quarantinedStudentNo,
+            matchedRow,
+            index
+        };
     });
 
     const profilesMetaRow = readPluginStorageRow(db, classId, 'core', 'studentProfilesMeta');
@@ -469,7 +606,6 @@ const writeStudents = (db, eventBus, classId, incomingStudents, options = {}) =>
         SET name = ?, student_no = COALESCE(?, student_no)
         WHERE id = ?
     `);
-    const checkStudentNoTaken = db.prepare('SELECT id FROM student_accounts WHERE student_no = ? LIMIT 1');
     const insertEnrollment = db.prepare(`
         INSERT INTO class_enrollments (
             id, class_id, student_account_id, status,
@@ -500,17 +636,8 @@ const writeStudents = (db, eventBus, classId, incomingStudents, options = {}) =>
 
     const matchedIds = new Set();
     const groupChanges = {};
-    const keyOccurrences = new Map();
 
-    list.forEach((student, index) => {
-        const safeStudent = isPlainObject(student) ? student : {};
-        const key = getStudentInternalKey(safeStudent, index);
-        const occ = keyOccurrences.get(key) || 0;
-        keyOccurrences.set(key, occ + 1);
-
-        const queue = existingQueuesByKey.get(key);
-        const matchedRow = queue && queue.length > 0 ? queue.shift() : null;
-
+    resolvedPlans.forEach(({ safeStudent, key, occ, rawStudentNo, quarantinedStudentNo, matchedRow, index }) => {
         const name = String(safeStudent.name ?? '');
         const groupId = safeStudent.group ? String(safeStudent.group) : null;
         const dormId = safeStudent.dorm ? String(safeStudent.dorm) : null;
@@ -520,20 +647,15 @@ const writeStudents = (db, eventBus, classId, incomingStudents, options = {}) =>
         const zizai = Number.isFinite(Number(safeStudent.zizai)) ? Number(safeStudent.zizai) : 0;
         const penalty = Number.isFinite(Number(safeStudent.penalty)) ? Number(safeStudent.penalty) : 0;
         const balance = Number.isFinite(Number(safeStudent.balance)) ? Number(safeStudent.balance) : 0;
-        const profileJson = buildStudentProfileJson(safeStudent, index);
-
-        let rawStudentNo = safeStudent.studentNo != null && String(safeStudent.studentNo).trim()
-            ? String(safeStudent.studentNo).trim()
-            : null;
+        const profileJson = buildStudentProfileJson(
+            safeStudent,
+            index,
+            matchedRow ? parseJsonSafe(matchedRow.profile_json, null) : null,
+            { quarantinedStudentNo }
+        );
 
         if (matchedRow) {
             matchedIds.add(matchedRow.id);
-            if (rawStudentNo) {
-                const taken = checkStudentNoTaken.get(rawStudentNo);
-                if (taken && taken.id !== matchedRow.student_account_id) {
-                    rawStudentNo = null;
-                }
-            }
             updateAccount.run(name, rawStudentNo, matchedRow.student_account_id);
 
             let avatarJson = matchedRow.avatar_json || '{}';
@@ -618,6 +740,7 @@ const writeStudents = (db, eventBus, classId, incomingStudents, options = {}) =>
         eventBus.emit({
             classId,
             eventName: STD_EVENTS.GROUP_UPDATED,
+            testSessionId,
             payload: { assignments: groupChanges },
             sourcePluginId: 'official.grouping'
         });
@@ -945,7 +1068,8 @@ const readHistory = (db, classId) => {
 const syncHistoryFromV1 = (db, eventBus, classId, incomingHistory, options = {}) => {
     const {
         emitEvents = true,
-        operatorContext = null
+        operatorContext = null,
+        testSessionId = null
     } = options;
     const incoming = Array.isArray(incomingHistory) ? incomingHistory : [];
 
@@ -1034,6 +1158,10 @@ const syncHistoryFromV1 = (db, eventBus, classId, incomingHistory, options = {})
         return {
             ledgerId,
             enrollmentId,
+            studentName: String(safe.studentName || ''),
+            operatorLabel,
+            isUndoLog: safe.isUndoLog === true,
+            entryType: String(safe.type || 'bonus'),
             deltas,
             scene,
             category,
@@ -1133,9 +1261,14 @@ const syncHistoryFromV1 = (db, eventBus, classId, incomingHistory, options = {})
                 classId,
                 eventName: STD_EVENTS.POINTS_CHANGED,
                 sourcePluginId: ev.sourcePluginId,
+                testSessionId,
                 timestamp: ev.eventTsMs || Date.now(),
                 payload: {
                     enrollmentId: ev.enrollmentId,
+                    studentName: ev.studentName,
+                    operatorLabel: ev.operatorLabel,
+                    isUndoLog: ev.isUndoLog,
+                    entryType: ev.entryType,
                     delta: ev.deltas.deltaBalance,
                     deltaZizai: ev.deltas.deltaZizai,
                     deltaPenalty: ev.deltas.deltaPenalty,
@@ -1266,21 +1399,43 @@ const writeExamArchives = (db, classId, incomingExamArchives) => {
     const hasExams = Object.prototype.hasOwnProperty.call(safe, 'exams') && Array.isArray(safe.exams);
     const exams = hasExams ? safe.exams : [];
 
+    const existingBindings = new Map();
+    db.prepare(`
+        SELECT ea.exam_key, es.student_key, es.enrollment_id
+        FROM exam_scores es
+        INNER JOIN exam_archives ea ON ea.id = es.exam_archive_id
+        WHERE es.class_id = ?
+    `).all(classId).forEach((row) => {
+        existingBindings.set(`${row.exam_key}::${row.student_key}`, row.enrollment_id);
+    });
+
     db.prepare('DELETE FROM exam_scores WHERE class_id = ?').run(classId);
     db.prepare('DELETE FROM exam_archives WHERE class_id = ?').run(classId);
 
     const enrollments = db.prepare(`
-        SELECT id, profile_json
+        SELECT id, status, student_account_id, profile_json
         FROM class_enrollments
         WHERE class_id = ?
+        ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END ASC, rowid ASC
     `).all(classId);
-    const enrollmentByStudentKey = new Map();
+    const allEnrollmentIds = new Set();
+    const allKeyCounts = new Map();
+    const firstActiveByKey = new Map();
     enrollments.forEach((row) => {
+        allEnrollmentIds.add(row.id);
         const profile = parseJsonSafe(row.profile_json, {});
-        if (profile.legacyId != null) {
-            enrollmentByStudentKey.set(String(profile.legacyId), row.id);
+        const legacyKey = profile.legacyId != null ? String(profile.legacyId) : row.student_account_id;
+        allKeyCounts.set(legacyKey, (allKeyCounts.get(legacyKey) || 0) + 1);
+        if (row.status === 'active' && !firstActiveByKey.has(legacyKey)) {
+            firstActiveByKey.set(legacyKey, row.id);
         }
     });
+    const enrollmentByStudentKey = new Map();
+    for (const [legacyKey, enrollmentId] of firstActiveByKey.entries()) {
+        if (allKeyCounts.get(legacyKey) === 1) {
+            enrollmentByStudentKey.set(legacyKey, enrollmentId);
+        }
+    }
 
     const insertArchive = db.prepare(`
         INSERT INTO exam_archives (id, class_id, exam_key, title, exam_date, metadata_json, sort_order)
@@ -1338,7 +1493,13 @@ const writeExamArchives = (db, classId, incomingExamArchives) => {
         for (const studentKey of studentKeys) {
             const hasRec = Object.prototype.hasOwnProperty.call(recordsObj, studentKey);
             const hasRank = Object.prototype.hasOwnProperty.call(ranksObj, studentKey);
-            const enrollmentId = enrollmentByStudentKey.get(studentKey) || `legacy:${studentKey}`;
+            const prevBinding = existingBindings.get(`${examKey}::${studentKey}`);
+            let enrollmentId;
+            if (prevBinding && (prevBinding.startsWith('review:') || prevBinding.startsWith('legacy:') || allEnrollmentIds.has(prevBinding))) {
+                enrollmentId = prevBinding;
+            } else {
+                enrollmentId = enrollmentByStudentKey.get(studentKey) || `review:${studentKey}`;
+            }
             const scoresJson = hasRec
                 ? JSON.stringify(recordsObj[studentKey])
                 : JSON.stringify({ __absentRecord: true });
@@ -1362,7 +1523,7 @@ const writeExamArchives = (db, classId, incomingExamArchives) => {
     updateDomainFlag(db, classId, 'hasExamArchives', true);
 };
 
-const emitTaskCompletionsDiff = (db, eventBus, classId, previousTasks, nextTasks) => {
+const emitTaskCompletionsDiff = (db, eventBus, classId, previousTasks, nextTasks, testSessionId = null) => {
     if (!eventBus || !Array.isArray(nextTasks)) return;
     const prevClaimsByTaskId = new Map();
     (Array.isArray(previousTasks) ? previousTasks : []).forEach((task) => {
@@ -1389,6 +1550,7 @@ const emitTaskCompletionsDiff = (db, eventBus, classId, previousTasks, nextTasks
                 classId,
                 eventName: STD_EVENTS.TASK_COMPLETED,
                 sourcePluginId: 'official.tasks',
+                testSessionId,
                 payload: {
                     enrollmentId: enrollmentMap.get(key) || key,
                     taskId: task.id,
@@ -1487,7 +1649,7 @@ const createV2CompatStore = ({
         const emitEvents = options.emitEvents !== false;
 
         if (dataKey === 'students') {
-            writeStudents(db, eventBus, classId, parsedValue, { emitEvents });
+            writeStudents(db, eventBus, classId, parsedValue, { emitEvents, testSessionId });
             return { changes: 1 };
         }
         if (dataKey === 'studentProfiles') {
@@ -1497,7 +1659,8 @@ const createV2CompatStore = ({
         if (dataKey === 'history') {
             syncHistoryFromV1(db, eventBus, classId, parsedValue, {
                 emitEvents,
-                operatorContext: options.operatorContext || operatorContext
+                operatorContext: options.operatorContext || operatorContext,
+                testSessionId
             });
             return { changes: 1 };
         }
@@ -1518,7 +1681,7 @@ const createV2CompatStore = ({
         if (dataKey === 'tasks' && emitEvents && eventBus) {
             const prevRow = readPluginStorageRow(db, classId, pluginTarget.pluginId, pluginTarget.storageKey);
             const prevTasks = prevRow ? parseJsonSafe(prevRow.storage_value, []) : [];
-            emitTaskCompletionsDiff(db, eventBus, classId, prevTasks, parsedValue);
+            emitTaskCompletionsDiff(db, eventBus, classId, prevTasks, parsedValue, testSessionId);
         }
 
         upsertPluginStorageValue(db, classId, pluginTarget.pluginId, pluginTarget.storageKey, parsedValue);
@@ -1582,6 +1745,7 @@ const createV2CompatStore = ({
             classId,
             eventName: STD_EVENTS.ATTENDANCE_RECORDED,
             sourcePluginId,
+            testSessionId,
             timestamp: Number(timestamp) || Date.now(),
             payload: {
                 enrollmentId,

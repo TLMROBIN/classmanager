@@ -1,0 +1,35 @@
+.kiosk-screen {
+    height: 100vh;
+    width: 100vw;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    background-color: #f3f4f6;
+}
+
+.kiosk-slide-card {
+    background: #ffffff;
+    border: 1px solid #e5e7eb;
+    border-radius: 12px;
+}
+
+@keyframes kioskBannerIn {
+    from {
+        opacity: 0;
+        transform: translate(-50%, -12px);
+    }
+    to {
+        opacity: 1;
+        transform: translate(-50%, 0);
+    }
+}
+
+.kiosk-honor-banner {
+    animation: kioskBannerIn 0.2s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .kiosk-honor-banner {
+        animation: none;
+    }
+}

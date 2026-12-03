@@ -1,5 +1,5 @@
 (function() {
-    const petData = window.ClassPetData || {};
+    const petData = (typeof window !== 'undefined' && window.ClassPetData) ? window.ClassPetData : {};
     const SPECIES = Array.isArray(petData.SPECIES) ? petData.SPECIES : [];
     const SHOP_ITEMS = Array.isArray(petData.SHOP_ITEMS) ? petData.SHOP_ITEMS : [];
     const SPECIES_BY_ID = petData.SPECIES_BY_ID || {};
@@ -427,7 +427,7 @@
 
     const getPetSpeciesById = (speciesId) => SPECIES_BY_ID[speciesId] || SPECIES[0] || null;
 
-    window.ClassPetState = {
+    const exported = {
         INITIAL_PET_STATUS,
         SHOP_ITEMS,
         STAGE_THRESHOLDS,
@@ -438,6 +438,14 @@
         purchasePetItem,
         hatchPet,
         resetPetSystem,
-        getPetSpeciesById
+        getPetSpeciesById,
+        normalizePetRecord,
+        buildComputedPet
     };
+    if (typeof window !== 'undefined') {
+        window.ClassPetState = exported;
+    }
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = exported;
+    }
 })();

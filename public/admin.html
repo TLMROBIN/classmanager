@@ -39,6 +39,106 @@
             </div>
         </div>
 
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+            <div class="bg-white rounded-xl shadow-sm p-6 space-y-4">
+                <div class="flex items-center justify-between">
+                    <div>
+                        <h2 class="font-bold text-gray-800">部署模式与校园统一认证 (SSO)</h2>
+                        <p class="text-xs text-gray-500 mt-0.5">切换个人模式或学校托管模式，配置全校 SSO 验签参数</p>
+                    </div>
+                    <span id="deploymentStatusTag" class="px-2.5 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-600">加载中</span>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label for="deployModeSelect" class="block text-xs font-medium text-gray-600 mb-1">部署模式</label>
+                        <select id="deployModeSelect" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white">
+                            <option value="personal">个人班主任模式 (personal)</option>
+                            <option value="school">校园全校模式 (school)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="deploySchoolName" class="block text-xs font-medium text-gray-600 mb-1">学校名称</label>
+                        <input type="text" id="deploySchoolName" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm" placeholder="例如：示例中学">
+                    </div>
+                </div>
+                <div class="border-t border-gray-100 pt-3 space-y-3">
+                    <label class="flex items-center gap-2 text-sm font-medium text-gray-700 cursor-pointer">
+                        <input type="checkbox" id="ssoEnabledCheckbox" class="h-4 w-4 text-blue-600 rounded">
+                        启用校园统一认证（仅校园模式下生效）
+                    </label>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label for="ssoLabelInput" class="block text-xs font-medium text-gray-600 mb-1">入口名称</label>
+                            <input type="text" id="ssoLabelInput" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm" placeholder="校园统一认证">
+                        </div>
+                        <div>
+                            <label for="ssoProtocolSelect" class="block text-xs font-medium text-gray-600 mb-1">协议类型</label>
+                            <select id="ssoProtocolSelect" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white">
+                                <option value="signed_token">签名令牌 (signed_token / HS256)</option>
+                                <option value="oauth2">OAuth2 / OIDC 跳转</option>
+                                <option value="cas">CAS 统一认证</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label for="ssoAuthorizeUrlInput" class="block text-xs font-medium text-gray-600 mb-1">外部跳转认证地址（可选）</label>
+                            <input type="text" id="ssoAuthorizeUrlInput" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm" placeholder="https://sso.school.edu/authorize">
+                        </div>
+                        <div>
+                            <label for="ssoCallbackUrlInput" class="block text-xs font-medium text-gray-600 mb-1">固定公开回调地址（可选）</label>
+                            <input type="text" id="ssoCallbackUrlInput" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm" placeholder="https://class.school.edu/api/auth/sso/callback">
+                        </div>
+                        <div>
+                            <label for="ssoIssuerInput" class="block text-xs font-medium text-gray-600 mb-1">签发方 issuer（可选）</label>
+                            <input type="text" id="ssoIssuerInput" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm" placeholder="campus-sso">
+                        </div>
+                        <div>
+                            <label for="ssoAudienceInput" class="block text-xs font-medium text-gray-600 mb-1">受众 audience（可选）</label>
+                            <input type="text" id="ssoAudienceInput" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm" placeholder="classmanager">
+                        </div>
+                        <div>
+                            <label for="ssoSharedSecretInput" class="block text-xs font-medium text-gray-600 mb-1">共享验签密钥（留空保留原密钥）</label>
+                            <input type="password" id="ssoSharedSecretInput" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm font-mono" placeholder="至少 16 位字符">
+                        </div>
+                    </div>
+                    <label class="flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
+                        <input type="checkbox" id="ssoAutoProvisionTeachers" class="h-4 w-4 text-blue-600 rounded">
+                        允许教师首次通过统一认证登录时自动开通账号
+                    </label>
+                </div>
+                <div class="flex items-center justify-between pt-2">
+                    <span id="ssoSecretStatusText" class="text-xs text-gray-500"></span>
+                    <button id="saveDeploymentBtn" type="button" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium transition">保存部署配置</button>
+                </div>
+            </div>
+
+            <div class="bg-white rounded-xl shadow-sm p-6 space-y-4">
+                <div>
+                    <h2 class="font-bold text-gray-800">全校班级目录（school_class_catalog）</h2>
+                    <p class="text-xs text-gray-500 mt-0.5">维护标准班级编码与名称，供教师端认领绑定并支撑学生 SSO 自动分班</p>
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    <input type="text" id="catalogCodeInput" class="px-3 py-2 border border-gray-300 rounded-lg text-xs" placeholder="编码 e.g. 2026-0803">
+                    <input type="text" id="catalogGradeInput" class="px-3 py-2 border border-gray-300 rounded-lg text-xs" placeholder="年级 e.g. 八年级">
+                    <input type="text" id="catalogClassInput" class="px-3 py-2 border border-gray-300 rounded-lg text-xs" placeholder="班级 e.g. 3班">
+                    <input type="text" id="catalogAssignedTeacherInput" class="px-3 py-2 border border-gray-300 rounded-lg text-xs" placeholder="授权教师账号（可选）">
+                    <button id="addCatalogBtn" type="button" class="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-medium transition">添加/更新</button>
+                </div>
+                <div class="border border-gray-200 rounded-lg overflow-hidden max-h-64 overflow-y-auto">
+                    <table class="w-full text-xs">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="px-3 py-2 text-left font-medium text-gray-500">目录编号</th>
+                                <th class="px-3 py-2 text-left font-medium text-gray-500">显示名称</th>
+                                <th class="px-3 py-2 text-left font-medium text-gray-500">认领状态</th>
+                                <th class="px-3 py-2 text-right font-medium text-gray-500">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody id="catalogList" class="divide-y divide-gray-100"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
         <div class="bg-white rounded-xl shadow-sm overflow-hidden">
             <div class="p-4 border-b bg-gray-50">
                 <h2 class="font-bold text-gray-800">用户列表</h2>

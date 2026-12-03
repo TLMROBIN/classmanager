@@ -21,11 +21,14 @@ const {
 const { dbPath, ensureSchema, countAdmins } = require('./database/schema');
 const { stripLegacyAdminPasswordFromConfig } = require('./utils/config-security');
 const { createEventBus } = require('./kernel/event-bus');
+const { createSseHub } = require('./kernel/sse-hub');
 const { ensureOfficialPluginCatalog } = require('./kernel/plugins');
 const { ensureDeploymentSettings, createAuthAdapter } = require('./kernel/auth-adapter');
 const { ensureClassForUser, createV2CompatStore, stringifyComparable } = require('./kernel/v2-store');
 const { createTestSandboxManager } = require('./kernel/sandbox-manager');
 const { findUnmigratedLegacyUsers } = require('./kernel/migrate-v1-to-v2');
+const { registerStage1HtmlRoutes, registerStage1Routes } = require('./kernel/stage1-routes');
+const { deviceFirewallForStudentPrivacy } = require('./kernel/terminal-auth');
 
 const app = express();
 const PORT = process.env.PORT || 3002;
@@ -52,6 +55,7 @@ if (unmigratedLegacyUsers.length > 0) {
 }
 
 const eventBus = createEventBus();
+const sseHub = createSseHub({ eventBus });
 const testSandboxManager = createTestSandboxManager({ mainDb: db, mainDbPath: dbPath });
 const authAdapter = createAuthAdapter({
     db,
@@ -269,8 +273,31 @@ const normalizeTestSession = (row) => {
 const getOwnedTestSession = (sessionId, userId) => normalizeTestSession(
     selectOwnedTestSessionById.get(String(sessionId), Number(userId))
 );
+let onSandboxDestroyed = null;
+let onSandboxDeletedCookies = null;
 const cleanupExpiredTestSessions = () => {
+    try {
+        const expiredIds = db.prepare(`
+            SELECT id FROM test_sessions
+            WHERE expires_at IS NOT NULL AND expires_at <= CURRENT_TIMESTAMP
+        `).pluck().all();
+        expiredIds.forEach((id) => {
+            const sid = String(id);
+            sseHub.disconnectTestSession(sid);
+            onSandboxDestroyed?.(sid);
+        });
+    } catch (_) {}
     return testSandboxManager.cleanupExpiredSandboxes();
+};
+const disconnectUserTestSessionsSse = (userId) => {
+    try {
+        const ids = db.prepare('SELECT id FROM test_sessions WHERE user_id = ?').pluck().all(Number(userId));
+        ids.forEach((id) => {
+            const sid = String(id);
+            sseHub.disconnectTestSession(sid);
+            onSandboxDestroyed?.(sid);
+        });
+    } catch (_) {}
 };
 
 const createDataStore = (req, userId = req?.user?.id) => {
@@ -1187,7 +1214,8 @@ const persistAttendanceMutation = ({
     attendanceRecords,
     students,
     history,
-    now
+    now,
+    operatorContext = null
 }) => {
     const existingMeta = readStoredJson(store, '__meta') || {};
     const nextMeta = buildNextStoredMeta(existingMeta, now);
@@ -1197,7 +1225,7 @@ const persistAttendanceMutation = ({
             store.upsertDataKey('students', JSON.stringify(students));
         }
         if (Array.isArray(history)) {
-            store.upsertDataKey('history', JSON.stringify(history));
+            store.upsertDataKey('history', JSON.stringify(history), operatorContext ? { operatorContext } : {});
         }
         store.upsertDataKey('__meta', JSON.stringify(nextMeta));
     });
@@ -1259,6 +1287,8 @@ const resolveTestSessionMiddleware = (req, res, next) => {
     }
 
     if (session.expiresAt && session.expiresAt <= Date.now()) {
+        sseHub.disconnectTestSession(session.id);
+        onSandboxDestroyed?.(session.id);
         testSandboxManager.destroySessionSandbox(session.id);
         deleteTestSessionByIdAndUser.run(session.id, session.userId);
         return res.status(410).json({
@@ -1803,6 +1833,8 @@ app.post(
     }
 );
 
+registerStage1HtmlRoutes({ app, publicDir: path.join(__dirname, 'public') });
+
 app.use(express.static(path.join(__dirname, 'public'), {
     setHeaders: (res, filePath) => {
         if (/\.(?:html|js|css)$/i.test(filePath)) {
@@ -1842,7 +1874,10 @@ app.post('/api/auth/register', (req, res) => {
             email: req.body?.email
         });
         if (!result.ok) {
-            return res.status(result.status).json({ error: result.error });
+            return res.status(result.status).json({
+                error: result.error,
+                ...(result.code ? { code: result.code } : {})
+            });
         }
         sendAuthSuccess(req, res, result.user, result.token);
     } catch (err) {
@@ -1911,6 +1946,7 @@ app.post('/api/test-sessions', authMiddleware, userMiddleware, (req, res) => {
     try {
         cleanupExpiredTestSessions();
         db.transaction(() => {
+            disconnectUserTestSessionsSse(req.user.id);
             testSandboxManager.destroyUserSandboxes(req.user.id);
             insertTestSession.run(
                 sessionId,
@@ -2008,6 +2044,9 @@ app.delete('/api/test-sessions/:id', authMiddleware, userMiddleware, (req, res) 
         const ownedSession = getOwnedTestSession(targetSessionId, req.user.id);
         const result = deleteTestSessionByIdAndUser.run(targetSessionId, Number(req.user.id));
         if (ownedSession || result.changes > 0) {
+            sseHub.disconnectTestSession(targetSessionId);
+            onSandboxDestroyed?.(targetSessionId);
+            onSandboxDeletedCookies?.(req, res, targetSessionId);
             testSandboxManager.destroySessionSandbox(targetSessionId);
         }
         res.json({
@@ -2140,6 +2179,282 @@ app.get('/api/attendance', authMiddleware, userMiddleware, resolveTestSessionMid
     }
 });
 
+const performStudentCheckIn = ({ store, studentName, now, operatorContext = null }) => {
+    const cleanName = typeof studentName === 'string' ? studentName.trim() : '';
+    if (!cleanName) {
+        return { ok: false, status: 400, code: 'STUDENT_NAME_REQUIRED', error: '学生姓名不能为空' };
+    }
+
+    const nowTs = now.getTime();
+    const students = getStoredStudents(store);
+    const history = getStoredHistory(store);
+    const logs = getStoredLogs(store);
+    const config = getStoredConfig(store);
+    const student = findStudentByName(students, cleanName);
+    if (!student) {
+        return { ok: false, status: 404, code: 'STUDENT_NOT_FOUND', error: '未找到该学生' };
+    }
+
+    const currentSession = getCurrentAttendanceSession(config, now);
+    if (!currentSession) {
+        return { ok: false, status: 400, code: 'ATTENDANCE_SESSION_CLOSED', error: '当前不在打卡时段' };
+    }
+
+    const attendanceRecords = getStoredAttendanceRecords(store);
+    const dateKey = getDateKey(now);
+    if (attendanceRecords?.[dateKey]?.[cleanName]?.[currentSession.id]) {
+        return { ok: false, status: 409, code: 'ATTENDANCE_EXISTS', error: '已打卡' };
+    }
+
+    const nextAttendanceRecords = cloneAttendanceRecords(attendanceRecords);
+    const record = {
+        status: currentSession.isLateNow ? 'late' : 'ok',
+        checkTime: formatAttendanceTime(now),
+        timestamp: nowTs
+    };
+    setAttendanceRecord(nextAttendanceRecords, dateKey, cleanName, currentSession.id, record);
+
+    let nextStudents = students;
+    let nextHistory = history;
+    let pointsChanged = false;
+    let pointsDelta = 0;
+    const penaltyRules = getAttendancePenaltyRules(config);
+    const usedMorningLateCard = currentSession.id === 'morning'
+        ? usedMorningLateCardYesterday({ logs, studentName: cleanName, now })
+        : false;
+
+    if (!config?.frozen) {
+        if (record.status === 'late' && !usedMorningLateCard) {
+            const penaltyResult = applyPointChange({
+                students: nextStudents,
+                history: nextHistory,
+                studentId: student.id,
+                val: penaltyRules.late,
+                reason: `考勤迟到: ${currentSession.name}`,
+                type: 'penalty',
+                scene: '班级',
+                category: '出勤',
+                nowTs
+            });
+            nextStudents = penaltyResult.students;
+            nextHistory = penaltyResult.history;
+            pointsChanged = penaltyResult.changed === true;
+            pointsDelta = Number(penaltyRules.late) || 0;
+        } else if (record.status === 'ok' && Number(penaltyRules.punctual) !== 0) {
+            const bonusResult = applyPointChange({
+                students: nextStudents,
+                history: nextHistory,
+                studentId: student.id,
+                val: penaltyRules.punctual,
+                reason: `考勤准点: ${currentSession.name}`,
+                type: Number(penaltyRules.punctual) > 0 ? 'bonus' : 'penalty',
+                scene: '班级',
+                category: '出勤',
+                nowTs
+            });
+            nextStudents = bonusResult.students;
+            nextHistory = bonusResult.history;
+            pointsChanged = bonusResult.changed === true;
+            pointsDelta = Number(penaltyRules.punctual) || 0;
+        }
+    }
+
+    const nextMeta = persistAttendanceMutation({
+        store,
+        attendanceRecords: nextAttendanceRecords,
+        students: pointsChanged ? nextStudents : undefined,
+        history: pointsChanged ? nextHistory : undefined,
+        now,
+        operatorContext
+    });
+
+    store.emitAttendanceRecorded({
+        studentId: student.id,
+        studentName: cleanName,
+        status: record.status,
+        slot: currentSession.id,
+        timestamp: nowTs,
+        sourcePluginId: 'official.attendance'
+    });
+
+    return {
+        ok: true,
+        config,
+        nextStudents,
+        nextHistory,
+        pointsChanged,
+        nextAttendanceRecords,
+        nextMeta,
+        checkIn: {
+            studentName: cleanName,
+            sessionId: currentSession.id,
+            sessionName: currentSession.name,
+            status: record.status,
+            record,
+            usedMorningLateCard,
+            pointsDelta,
+            newBalance: Number(nextStudents.find(item => String(item.id) === String(student.id))?.balance) || 0,
+            recordedAt: nowTs
+        }
+    };
+};
+
+const recordOfficerAttendance = ({ store, sessionId = null, items = [], now, operatorContext = null }) => {
+    const rawItems = Array.isArray(items) ? items : [];
+    if (rawItems.length === 0) {
+        return { ok: false, status: 400, code: 'INVALID_ITEMS', error: '请提供点名记录' };
+    }
+
+    const nowTs = now.getTime();
+    let students = getStoredStudents(store);
+    let history = getStoredHistory(store);
+    const logs = getStoredLogs(store);
+    const config = getStoredConfig(store);
+    const rulesToday = getRulesForDate(config, now);
+    let targetSession = sessionId
+        ? (rulesToday.find((r) => r.id === String(sessionId)) || getAttendanceConfig(config).schedule.find((r) => r.id === String(sessionId)))
+        : getCurrentAttendanceSession(config, now);
+
+    if (!targetSession) {
+        return { ok: false, status: 400, code: 'ATTENDANCE_SESSION_CLOSED', error: '当前不在考勤时段，请指定考勤时段' };
+    }
+
+    const dateKey = getDateKey(now);
+    const attendanceRecords = getStoredAttendanceRecords(store);
+    const nextAttendanceRecords = cloneAttendanceRecords(attendanceRecords);
+    const penaltyRules = getAttendancePenaltyRules(config);
+    let pointsChanged = false;
+    const recorded = [];
+    const skippedConflicts = [];
+
+    const revertedHistoryIds = new Set(
+        (Array.isArray(history) ? history : [])
+            .filter((item) => item && (item.type === 'undo' || String(item.id || '').startsWith('undo_')) && item.revertedId != null)
+            .map((item) => String(item.revertedId))
+    );
+    const hasActiveLatePenaltyToday = (studentId, sessionName) => {
+        const datedReason = `考勤迟到: ${dateKey} ${sessionName}`;
+        const legacyReason = `考勤迟到: ${sessionName}`;
+        return (Array.isArray(history) ? history : []).some((item) => {
+            if (!item || item.type !== 'penalty') return false;
+            if (String(item.studentId) !== String(studentId)) return false;
+            if (item.reverted === true || revertedHistoryIds.has(String(item.id))) return false;
+            const itemReason = String(item.reason || '');
+            if (itemReason === datedReason) return true;
+            if (itemReason === legacyReason) {
+                const ts = Number(item.ts);
+                return Number.isFinite(ts) && getDateKey(new Date(ts)) === dateKey;
+            }
+            return false;
+        });
+    };
+
+    for (const item of rawItems) {
+        const studentName = typeof item?.studentName === 'string' ? item.studentName.trim() : '';
+        const status = String(item?.status || '').trim();
+        if (!studentName || !['ok', 'late', 'leave'].includes(status)) {
+            continue;
+        }
+        const student = findStudentByName(students, studentName);
+        if (!student) continue;
+
+        const prevRecord = nextAttendanceRecords?.[dateKey]?.[studentName]?.[targetSession.id];
+        if (prevRecord) {
+            if (prevRecord.status === status) {
+                recorded.push({ studentId: student.id, studentName, status, slot: targetSession.id, unchanged: true });
+                continue;
+            }
+            skippedConflicts.push({
+                studentId: student.id,
+                studentName,
+                existingStatus: prevRecord.status,
+                requestedStatus: status
+            });
+            continue;
+        }
+
+        const nextRecord = {
+            status,
+            checkTime: status === 'leave' ? '请假' : formatAttendanceTime(now),
+            timestamp: nowTs,
+            recordedBy: operatorContext?.operatorLabel || '班委点名'
+        };
+        setAttendanceRecord(nextAttendanceRecords, dateKey, studentName, targetSession.id, nextRecord);
+
+        if (status === 'late' && !config?.frozen) {
+            const usedCard = targetSession.id === 'morning'
+                ? usedMorningLateCardYesterday({ logs, studentName, now })
+                : false;
+            if (!usedCard && !hasActiveLatePenaltyToday(student.id, targetSession.name)) {
+                const penaltyResult = applyPointChange({
+                    students,
+                    history,
+                    studentId: student.id,
+                    val: penaltyRules.late,
+                    reason: `考勤迟到: ${dateKey} ${targetSession.name}`,
+                    type: 'penalty',
+                    scene: '班级',
+                    category: '出勤',
+                    nowTs
+                });
+                students = penaltyResult.students;
+                history = penaltyResult.history;
+                pointsChanged = pointsChanged || penaltyResult.changed === true;
+            }
+        }
+
+        recorded.push({ studentId: student.id, studentName, status, slot: targetSession.id, unchanged: false });
+    }
+
+    if (recorded.length === 0 && skippedConflicts.length > 0) {
+        return {
+            ok: false,
+            status: 409,
+            code: 'ATTENDANCE_ALREADY_RECORDED',
+            error: '所选学生本时段已有不同考勤状态，请由班主任在考勤维护中调整',
+            skippedConflicts
+        };
+    }
+
+    if (recorded.length === 0) {
+        return { ok: false, status: 400, code: 'NO_VALID_RECORDS', error: '未匹配到有效的学生点名项' };
+    }
+
+    const newlyRecorded = recorded.filter((rec) => !rec.unchanged);
+    const nextMeta = (newlyRecorded.length > 0 || pointsChanged)
+        ? persistAttendanceMutation({
+            store,
+            attendanceRecords: nextAttendanceRecords,
+            students: pointsChanged ? students : undefined,
+            history: pointsChanged ? history : undefined,
+            now,
+            operatorContext
+        })
+        : (readStoredJson(store, '__meta') || { updatedAt: nowTs });
+
+    newlyRecorded.forEach((rec) => {
+        store.emitAttendanceRecorded({
+            studentId: rec.studentId,
+            studentName: rec.studentName,
+            status: rec.status,
+            slot: rec.slot,
+            timestamp: nowTs,
+            sourcePluginId: 'official.attendance'
+        });
+    });
+
+    return {
+        ok: true,
+        sessionId: targetSession.id,
+        sessionName: targetSession.name,
+        recordedCount: newlyRecorded.length,
+        unchangedCount: recorded.length - newlyRecorded.length,
+        recorded,
+        skippedConflicts,
+        updatedAt: nextMeta.updatedAt
+    };
+};
+
 app.post(['/api/attendance/check-in', '/api/attendance/checkin'], authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
     const store = getRequestDataStore(req);
     const studentName = typeof req.body?.studentName === 'string' ? req.body.studentName.trim() : '';
@@ -2149,120 +2464,24 @@ app.post(['/api/attendance/check-in', '/api/attendance/checkin'], authMiddleware
 
     try {
         const now = getRequestNow(req);
-        const nowTs = now.getTime();
-        const students = getStoredStudents(store);
-        const history = getStoredHistory(store);
-        const logs = getStoredLogs(store);
-        const config = getStoredConfig(store);
-        const student = findStudentByName(students, studentName);
-        if (!student) {
-            return res.status(404).json({ error: '未找到该学生' });
-        }
-
-        const currentSession = getCurrentAttendanceSession(config, now);
-        if (!currentSession) {
-            return res.status(400).json({ error: '当前不在打卡时段', code: 'ATTENDANCE_SESSION_CLOSED' });
-        }
-
-        const attendanceRecords = getStoredAttendanceRecords(store);
-        const dateKey = getDateKey(now);
-        if (attendanceRecords?.[dateKey]?.[studentName]?.[currentSession.id]) {
-            return res.status(409).json({
-                error: '已打卡',
-                code: 'ATTENDANCE_EXISTS'
+        const result = performStudentCheckIn({ store, studentName, now });
+        if (!result.ok) {
+            return res.status(result.status || 400).json({
+                error: result.error,
+                code: result.code
             });
         }
 
-        const nextAttendanceRecords = cloneAttendanceRecords(attendanceRecords);
-        const record = {
-            status: currentSession.isLateNow ? 'late' : 'ok',
-            checkTime: formatAttendanceTime(now),
-            timestamp: nowTs
-        };
-        setAttendanceRecord(nextAttendanceRecords, dateKey, studentName, currentSession.id, record);
-
-        let nextStudents = students;
-        let nextHistory = history;
-        let pointsChanged = false;
-        let pointsDelta = 0;
-        const penaltyRules = getAttendancePenaltyRules(config);
-        const usedMorningLateCard = currentSession.id === 'morning'
-            ? usedMorningLateCardYesterday({ logs, studentName, now })
-            : false;
-
-        if (!config?.frozen) {
-            if (record.status === 'late' && !usedMorningLateCard) {
-                const penaltyResult = applyPointChange({
-                    students: nextStudents,
-                    history: nextHistory,
-                    studentId: student.id,
-                    val: penaltyRules.late,
-                    reason: `考勤迟到: ${currentSession.name}`,
-                    type: 'penalty',
-                    scene: '班级',
-                    category: '出勤',
-                    nowTs
-                });
-                nextStudents = penaltyResult.students;
-                nextHistory = penaltyResult.history;
-                pointsChanged = penaltyResult.changed === true;
-                pointsDelta = Number(penaltyRules.late) || 0;
-            } else if (record.status === 'ok' && Number(penaltyRules.punctual) !== 0) {
-                const bonusResult = applyPointChange({
-                    students: nextStudents,
-                    history: nextHistory,
-                    studentId: student.id,
-                    val: penaltyRules.punctual,
-                    reason: `考勤准点: ${currentSession.name}`,
-                    type: Number(penaltyRules.punctual) > 0 ? 'bonus' : 'penalty',
-                    scene: '班级',
-                    category: '出勤',
-                    nowTs
-                });
-                nextStudents = bonusResult.students;
-                nextHistory = bonusResult.history;
-                pointsChanged = bonusResult.changed === true;
-                pointsDelta = Number(penaltyRules.punctual) || 0;
-            }
-        }
-
-        const nextMeta = persistAttendanceMutation({
-            store,
-            attendanceRecords: nextAttendanceRecords,
-            students: pointsChanged ? nextStudents : undefined,
-            history: pointsChanged ? nextHistory : undefined,
-            now
-        });
-
-        store.emitAttendanceRecorded({
-            studentId: student.id,
-            studentName,
-            status: record.status,
-            slot: currentSession.id,
-            timestamp: nowTs,
-            sourcePluginId: 'official.attendance'
-        });
-
         res.json(buildAttendanceApiPayload({
-            config,
-            sourceStudents: nextStudents,
-            attendanceRecords: nextAttendanceRecords,
-            students: pointsChanged ? nextStudents : undefined,
-            history: pointsChanged ? nextHistory : undefined,
-            updatedAt: nextMeta.updatedAt,
+            config: result.config,
+            sourceStudents: result.nextStudents,
+            attendanceRecords: result.nextAttendanceRecords,
+            students: result.pointsChanged ? result.nextStudents : undefined,
+            history: result.pointsChanged ? result.nextHistory : undefined,
+            updatedAt: result.nextMeta.updatedAt,
             now,
             extra: {
-                checkIn: {
-                    studentName,
-                    sessionId: currentSession.id,
-                    sessionName: currentSession.name,
-                    status: record.status,
-                    record,
-                    usedMorningLateCard,
-                    pointsDelta,
-                    newBalance: Number(nextStudents.find(item => String(item.id) === String(student.id))?.balance) || 0,
-                    recordedAt: nowTs
-                }
+                checkIn: result.checkIn
             }
         }));
     } catch (err) {
@@ -2447,7 +2666,7 @@ app.post('/api/attendance/maintenance', authMiddleware, userMiddleware, resolveT
 // ==================== 数据 API ====================
 
 // 获取数据
-app.get('/api/data', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+app.get('/api/data', deviceFirewallForStudentPrivacy, authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
     const store = getRequestDataStore(req);
 
     try {
@@ -2520,7 +2739,7 @@ app.get('/api/data', authMiddleware, userMiddleware, resolveTestSessionMiddlewar
 });
 
 // 保存数据
-app.post('/api/data', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+app.post('/api/data', deviceFirewallForStudentPrivacy, authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
     const store = getRequestDataStore(req);
     const normalizedPayload = normalizeIncomingDataPayload(req.body);
     if (normalizedPayload.error) {
@@ -2676,6 +2895,12 @@ app.post('/api/data', authMiddleware, userMiddleware, resolveTestSessionMiddlewa
             updatedAt: Number(normalizedIncomingMeta.updatedAt) || Date.now()
         });
     } catch (err) {
+        if (err && Number.isInteger(err.status) && err.status >= 400 && err.status < 500) {
+            return res.status(err.status).json({
+                error: err.message || '保存失败',
+                ...(err.code ? { code: err.code } : {})
+            });
+        }
         console.error('保存数据出错:', err);
         res.status(500).json({ error: '保存失败' });
     }
@@ -3066,7 +3291,7 @@ app.get('/api/adjustments', authMiddleware, userMiddleware, resolveTestSessionMi
 app.get('/api/admin/users', authMiddleware, adminMiddleware, (req, res) => {
     try {
         const users = db.prepare(`
-            SELECT u.id, u.username, u.email, u.role, u.created_at, u.last_login,
+            SELECT u.id, u.username, u.email, u.role, u.sso_uid, u.created_at, u.last_login,
                    COALESCE(
                        NULLIF(
                            (SELECT COUNT(*) FROM plugin_storage ps INNER JOIN classes c ON c.id = ps.class_id WHERE c.owner_teacher_id = u.id)
@@ -3107,6 +3332,7 @@ app.delete('/api/admin/users/:id', authMiddleware, adminMiddleware, (req, res) =
         }
 
         const result = db.transaction(() => {
+            disconnectUserTestSessionsSse(userId);
             testSandboxManager.destroyUserSandboxes(userId);
             db.prepare('DELETE FROM maintenance_credentials WHERE user_id = ?').run(userId);
             db.prepare('DELETE FROM class_data WHERE user_id = ?').run(userId);
@@ -3250,6 +3476,36 @@ app.get('/api/admin/stats', authMiddleware, adminMiddleware, (req, res) => {
     }
 });
 
+// ==================== V2 Stage 1 三端与校园认证 API ====================
+const stage1Api = registerStage1Routes({
+    app,
+    db,
+    eventBus,
+    sseHub,
+    testSandboxManager,
+    authAdapter,
+    authMiddleware,
+    adminMiddleware,
+    userMiddleware,
+    resolveTestSessionMiddleware,
+    getRequestDataStore,
+    getRequestNow,
+    shouldUseSecureAuthCookie,
+    setAccessAuthCookie,
+    clearAccessAuthCookie,
+    sendAuthSuccess,
+    generateToken,
+    ensureClassForUser,
+    getServerRuntimeInfo,
+    attendanceHelpers: {
+        getCurrentAttendanceSession,
+        performStudentCheckIn,
+        recordOfficerAttendance
+    }
+});
+onSandboxDestroyed = (sid) => stage1Api?.clearSandboxRateLimits?.(sid);
+onSandboxDeletedCookies = (req, res, sid) => stage1Api?.clearSandboxTerminalCookies?.(req, res, sid);
+
 // ==================== 启动服务器 ====================
 const recoverSanForAllUsers = (now = new Date()) => {
     const userRows = db.prepare("SELECT id FROM users WHERE role = 'user'").all();
@@ -3346,6 +3602,7 @@ const shutdown = (signal) => {
     shutdownStarted = true;
     console.log(`收到 ${signal}，正在优雅停止服务...`);
     clearInterval(testSessionCleanupTimer);
+    sseHub.closeAll();
     if (sanRecoveryTimer) {
         clearTimeout(sanRecoveryTimer);
         sanRecoveryTimer = null;

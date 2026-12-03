@@ -53,6 +53,23 @@
                         登录
                     </button>
                 </div>
+
+                <div id="ssoLoginSection" class="hidden mt-4 pt-4 border-t border-gray-100 space-y-3">
+                    <div class="text-xs font-medium text-gray-500 text-center" id="ssoSectionHeading">校园统一认证登录</div>
+                    <a id="ssoExternalButton" href="/api/auth/sso/start?role=teacher"
+                        class="hidden block w-full text-center bg-indigo-600 text-white py-2.5 rounded-lg text-sm font-medium hover:bg-indigo-700 transition">
+                        使用校园统一认证登录
+                    </a>
+                    <div id="ssoTokenPanel" class="hidden space-y-2">
+                        <input type="text" id="ssoTeacherTokenInput"
+                            class="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs font-mono focus:ring-2 focus:ring-indigo-500"
+                            placeholder="粘贴校园认证平台签发的 SSO Token">
+                        <button id="ssoTokenSubmitButton" type="button"
+                            class="w-full bg-indigo-600 text-white py-2.5 rounded-lg text-sm font-medium hover:bg-indigo-700 transition">
+                            统一认证令牌登录
+                        </button>
+                    </div>
+                </div>
                 
                 <div class="mt-6 text-center">
                     <p class="text-gray-500">还没有账户？ 
@@ -146,7 +163,11 @@
                 <div class="inline-block animate-spin rounded-full h-12 w-12 border-4 border-blue-600 border-t-transparent"></div>
                 <p class="mt-4 text-gray-500">处理中...</p>
             </div>
-            <p id="loginVersionBadge" class="hidden mt-6 pt-4 border-t border-gray-100 text-center text-xs text-gray-400 font-mono"></p>
+            <div class="mt-6 pt-4 border-t border-gray-100 flex items-center justify-center gap-3 text-xs">
+                <a href="/student" class="px-3 py-2 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 font-medium transition">学生平板端 (/student)</a>
+                <a href="/kiosk" class="px-3 py-2 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 font-medium transition">教室一体机 (/kiosk)</a>
+            </div>
+            <p id="loginVersionBadge" class="hidden mt-4 text-center text-xs text-gray-400 font-mono"></p>
         </div>
     <script src="/session.js"></script>
     <script src="/login.js"></script>

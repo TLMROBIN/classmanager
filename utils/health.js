@@ -7,7 +7,7 @@ const {
 const { getDeploymentSettings } = require('../kernel/auth-adapter');
 
 const DEFAULT_BACKUP_MAX_AGE_HOURS = 36;
-const SCHEMA_VERSION = '2.0-stage0';
+const SCHEMA_VERSION = '2.0-stage1';
 const APP_VERSION = `v${SCHEMA_VERSION}`;
 
 const normalizeBackupMaxAgeHours = (value) => {

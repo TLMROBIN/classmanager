@@ -12,6 +12,7 @@
     const showLoginFromChangeButton = document.getElementById('showLoginFromChangeButton');
     const attendanceResumeNotice = document.getElementById('attendanceResumeNotice');
     let activeView = 'login';
+    let registrationAllowed = true;
 
     try {
         const hasPendingAttendance = Boolean(sessionStorage.getItem('classmanager:pending-attendance'));
@@ -34,6 +35,7 @@
     };
 
     const showRegister = () => {
+        if (!registrationAllowed) return;
         showOnly('register');
     };
 
@@ -243,6 +245,37 @@
         }
     });
 
+    const ssoTokenSubmitButton = document.getElementById('ssoTokenSubmitButton');
+    const handleTeacherSsoToken = async () => {
+        const input = document.getElementById('ssoTeacherTokenInput');
+        const token = input ? input.value.trim() : '';
+        if (!token) {
+            alert('请输入校园统一认证签发的 SSO Token');
+            return;
+        }
+        showLoading(true);
+        try {
+            const res = await fetch('/api/auth/sso/teacher', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ token })
+            });
+            const data = await parseJsonResponse(res);
+            if (res.ok && data && data.user) {
+                handleAuthSuccess(data.user);
+                return;
+            }
+            alert((data && data.error) || '统一认证登录失败');
+        } catch (error) {
+            console.error('SSO 登录失败:', error);
+            alert('网络错误，请重试');
+        }
+        showLoading(false);
+    };
+    if (ssoTokenSubmitButton) {
+        ssoTokenSubmitButton.addEventListener('click', handleTeacherSsoToken);
+    }
+
     void (async () => {
         try {
             const res = await fetch('/api/auth/providers', {
@@ -255,8 +288,38 @@
                 badge.textContent = `内核版本 ${data.runtime.version}${data.runtime.deploymentLabel ? ` · ${data.runtime.deploymentLabel}` : ''}`;
                 badge.classList.remove('hidden');
             }
+            if (data && data.allowRegistration === false) {
+                registrationAllowed = false;
+                if (showRegisterButton && showRegisterButton.parentElement) {
+                    showRegisterButton.parentElement.classList.add('hidden');
+                    const parent = showRegisterButton.parentElement.parentElement;
+                    if (parent && !document.getElementById('schoolRegistrationHint')) {
+                        const hint = document.createElement('p');
+                        hint.id = 'schoolRegistrationHint';
+                        hint.className = 'text-xs text-gray-400';
+                        hint.textContent = '校园模式已关闭自主注册，请使用管理员分配的账号或校园统一认证登录';
+                        parent.insertBefore(hint, showRegisterButton.parentElement);
+                    }
+                }
+            }
+            const ssoSection = document.getElementById('ssoLoginSection');
+            const ssoExternalButton = document.getElementById('ssoExternalButton');
+            const ssoTokenPanel = document.getElementById('ssoTokenPanel');
+            const ssoHeading = document.getElementById('ssoSectionHeading');
+            if (ssoSection && data && data.ssoEnabled) {
+                const label = data.ssoLabel || '校园统一认证';
+                ssoSection.classList.remove('hidden');
+                if (ssoHeading) ssoHeading.textContent = `${data.schoolName ? `${data.schoolName} · ` : ''}${label}`;
+                if (data.ssoHasExternalUrl && ssoExternalButton) {
+                    ssoExternalButton.textContent = `前往 ${label} 登录`;
+                    ssoExternalButton.classList.remove('hidden');
+                }
+                if (ssoTokenPanel) {
+                    ssoTokenPanel.classList.remove('hidden');
+                }
+            }
         } catch (_) {
-            // Version badge is informational only; ignore network errors on login screen.
+            // Version badge and SSO discovery are informational; ignore network errors on login screen.
         }
     })();
 

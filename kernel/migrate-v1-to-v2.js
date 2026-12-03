@@ -176,7 +176,10 @@ const migrateDatabaseV1ToV2 = (db, options = {}) => {
                 writeConfig(db, classId, normalizedDomains.config);
             }
             if (Object.prototype.hasOwnProperty.call(normalizedDomains, 'students')) {
-                writeStudents(db, null, classId, normalizedDomains.students, { emitEvents: false });
+                writeStudents(db, null, classId, normalizedDomains.students, {
+                    emitEvents: false,
+                    allowLegacyDuplicateStudentNo: true
+                });
             }
             if (Object.prototype.hasOwnProperty.call(normalizedDomains, 'studentProfiles')) {
                 writeStudentProfiles(db, classId, normalizedDomains.studentProfiles);
@@ -341,6 +344,7 @@ const verifyV1ToV2Migration = (db) => {
         const actualStudents = Array.isArray(actual.students) ? actual.students : null;
         let expectedTotals = { zizai: 0, penalty: 0, balance: 0 };
         let actualTotals = { zizai: 0, penalty: 0, balance: 0 };
+        let quarantinedDuplicateStudentNoCount = 0;
 
         if ((expectedStudents === null) !== (actualStudents === null)) {
             userErrors.push(`students 存在性不一致 (v1=${expectedStudents !== null}, v2=${actualStudents !== null})`);
@@ -359,8 +363,23 @@ const verifyV1ToV2Migration = (db) => {
                     actualTotals.balance += Number(actStu?.balance) || 0;
 
                     if (!deepEqualCanonical(expStu, actStu)) {
-                        userErrors.push(`学生第 ${i} 项 (${expStu?.name || expStu?.id}) 往返比对不一致`);
-                        break;
+                        const quarantinedNo = typeof actStu?.legacyConflictStudentNo === 'string'
+                            ? actStu.legacyConflictStudentNo.trim()
+                            : '';
+                        const expNo = expStu?.studentNo != null ? String(expStu.studentNo).trim() : '';
+                        let matchedQuarantined = false;
+                        if (quarantinedNo && expNo && expNo === quarantinedNo && actStu?.studentNo === '') {
+                            const comparableActual = { ...actStu, studentNo: expStu.studentNo };
+                            delete comparableActual.legacyConflictStudentNo;
+                            if (deepEqualCanonical(expStu, comparableActual)) {
+                                matchedQuarantined = true;
+                                quarantinedDuplicateStudentNoCount += 1;
+                            }
+                        }
+                        if (!matchedQuarantined) {
+                            userErrors.push(`学生第 ${i} 项 (${expStu?.name || expStu?.id}) 往返比对不一致`);
+                            break;
+                        }
                     }
                 }
                 if (
@@ -420,6 +439,7 @@ const verifyV1ToV2Migration = (db) => {
             classId: classRow.id,
             status: userErrors.length === 0 ? 'verified' : 'mismatch',
             studentCount: actualStudents ? actualStudents.length : 0,
+            quarantinedDuplicateStudentNoCount,
             historyCount: actualHistory ? actualHistory.length : 0,
             totals: actualTotals,
             errors: userErrors

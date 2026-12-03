@@ -587,6 +587,7 @@
         const historySource = Array.isArray(history) ? history : [];
 
         const STUDENT_IMPORT_HEADERS = ["姓名", "性别", "小组", "职位", "宿舍"];
+        const STUDENT_IMPORT_HEADERS_WITH_NO = ["姓名", "学号", "性别", "小组", "职位", "宿舍"];
         const getStudentImportArchitecture = () => {
             const systemConfig = getSystemConfig(config);
             return {
@@ -610,16 +611,18 @@
             const architecture = validateStudentImportPrerequisites("下载学生名单导入模板");
             if (!architecture) return;
             const { systemConfig, groupsList, dormsList } = architecture;
-            const templateSheet = XLSX.utils.aoa_to_sheet([STUDENT_IMPORT_HEADERS]);
+            const templateSheet = XLSX.utils.aoa_to_sheet([STUDENT_IMPORT_HEADERS_WITH_NO]);
             templateSheet["!cols"] = [
                 { wch: 12 },
+                { wch: 16 },
                 { wch: 8 },
                 { wch: 14 },
                 { wch: 10 },
                 { wch: 14 }
             ];
             const guideSheet = XLSX.utils.aoa_to_sheet([
-                ["说明", "请勿修改第 1 行表头。学生数据从第 2 行开始填写；任一条数据错误都会导致整批导入失败。"],
+                ["说明", "请勿修改第 1 行表头。支持 5 列旧模板（姓名/性别/小组/职位/宿舍）或 6 列校园模板（新增“学号”）。"],
+                ["学号", "选填（校园模式建议填写，用于同名区分、增量更新匹配及统一认证绑定）。"],
                 ["班级", systemConfig.className || ""],
                 ["模板生成日期", getTodayStr()],
                 [],
@@ -637,7 +640,7 @@
                 ["允许的宿舍"],
                 ...dormsList.map(dorm => [dorm.name || ""])
             ]);
-            guideSheet["!cols"] = [{ wch: 24 }, { wch: 48 }];
+            guideSheet["!cols"] = [{ wch: 24 }, { wch: 52 }];
             const wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, templateSheet, "学生名单");
             XLSX.utils.book_append_sheet(wb, guideSheet, "导入说明");
@@ -646,13 +649,17 @@
         const parseStudentImportWorkbook = (sheet) => {
             const rawRows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "", blankrows: false });
             const headerRow = Array.isArray(rawRows[0]) ? rawRows[0].map(val => String(val || "").trim()) : [];
-            const expected = STUDENT_IMPORT_HEADERS;
-            const headerMatched = expected.every((label, idx) => headerRow[idx] === label);
-            const extraHeaders = headerRow.slice(expected.length).filter(Boolean);
-            if (!headerMatched || headerRow.length < expected.length || extraHeaders.length > 0) {
+            const matchHeaders = (expected) => {
+                const headerMatched = expected.every((label, idx) => headerRow[idx] === label);
+                const extraHeaders = headerRow.slice(expected.length).filter(Boolean);
+                return headerMatched && headerRow.length >= expected.length && extraHeaders.length === 0;
+            };
+            const isSixCol = matchHeaders(STUDENT_IMPORT_HEADERS_WITH_NO);
+            const isLegacyFiveCol = !isSixCol && matchHeaders(STUDENT_IMPORT_HEADERS);
+            if (!isSixCol && !isLegacyFiveCol) {
                 return {
                     ok: false,
-                    error: `表头错误。\n要求表头：${expected.join(" / ")}\n当前表头：${headerRow.slice(0, expected.length).join(" / ") || "空"}`
+                    error: `表头错误。\n要求表头：${STUDENT_IMPORT_HEADERS_WITH_NO.join(" / ")}（或兼容旧版：${STUDENT_IMPORT_HEADERS.join(" / ")}）\n当前表头：${headerRow.slice(0, STUDENT_IMPORT_HEADERS_WITH_NO.length).join(" / ") || "空"}`
                 };
             }
             return {
@@ -660,10 +667,11 @@
                 rows: rawRows.slice(1).map((row, index) => ({
                     excelRow: index + 2,
                     name: String(row[0] || "").trim(),
-                    genderRaw: String(row[1] || "").trim(),
-                    groupRaw: String(row[2] || "").trim(),
-                    roleRaw: String(row[3] || "").trim(),
-                    dormRaw: String(row[4] || "").trim()
+                    studentNoRaw: isSixCol ? String(row[1] || "").trim() : "",
+                    genderRaw: String(row[isSixCol ? 2 : 1] || "").trim(),
+                    groupRaw: String(row[isSixCol ? 3 : 2] || "").trim(),
+                    roleRaw: String(row[isSixCol ? 4 : 3] || "").trim(),
+                    dormRaw: String(row[isSixCol ? 5 : 4] || "").trim()
                 }))
             };
         };
@@ -681,11 +689,13 @@
 
             const errors = [];
             const nameSeen = new Map();
+            const studentNoSeen = new Map();
             const normalizedRows = [];
             rows.forEach(row => {
-                const values = [row.name, row.genderRaw, row.groupRaw, row.roleRaw, row.dormRaw];
+                const values = [row.name, row.studentNoRaw, row.genderRaw, row.groupRaw, row.roleRaw, row.dormRaw];
                 if (values.every(val => !String(val || "").trim())) return;
 
+                const cleanStudentNo = String(row.studentNoRaw || "").trim();
                 const genderToken = row.genderRaw ? String(row.genderRaw).trim().toUpperCase() : "";
                 const roleToken = row.roleRaw ? String(row.roleRaw).trim().toLowerCase() : "";
                 if (!row.name) {
@@ -694,6 +704,13 @@
                     errors.push(`第 ${row.excelRow} 行：姓名“${row.name}”重复（首次出现在第 ${nameSeen.get(row.name)} 行）`);
                 } else {
                     nameSeen.set(row.name, row.excelRow);
+                }
+                if (cleanStudentNo) {
+                    if (studentNoSeen.has(cleanStudentNo)) {
+                        errors.push(`第 ${row.excelRow} 行：学号“${cleanStudentNo}”重复（首次出现在第 ${studentNoSeen.get(cleanStudentNo)} 行）`);
+                    } else {
+                        studentNoSeen.set(cleanStudentNo, row.excelRow);
+                    }
                 }
                 if (genderToken && genderToken !== "男" && genderToken !== "女" && genderToken !== "M" && genderToken !== "F") {
                     errors.push(`第 ${row.excelRow} 行：性别“${row.genderRaw}”不合法，只允许填写 男/女`);
@@ -711,6 +728,7 @@
                 normalizedRows.push({
                     excelRow: row.excelRow,
                     name: row.name,
+                    ...(cleanStudentNo ? { studentNo: cleanStudentNo } : {}),
                     gender: genderToken === "男" || genderToken === "M" ? "M" : genderToken === "女" || genderToken === "F" ? "F" : "",
                     group: row.groupRaw ? groupMap.get(row.groupRaw) : "",
                     role: roleToken === "组长" || roleToken === "leader" ? "leader" : roleToken === "组员" || roleToken === "member" ? "member" : "",
@@ -729,6 +747,7 @@
             const dormsConfig = getDormsConfig(config);
             const data = (students || []).map(s => ({
                 "姓名": s.name || "",
+                "学号": s.studentNo || "",
                 "性别": s.gender === 'M' ? '男' : s.gender === 'F' ? '女' : '',
                 "小组": groupsConfig[s.group]?.name || s.group || "",
                 "职位": s.role === 'leader' ? '组长' : s.role === 'member' ? '组员' : '',
@@ -810,23 +829,100 @@
                     return;
                 }
                 const normalizeName = (val) => String(val || "").trim();
+                const normalizeStudentNo = (val) => String(val || "").trim();
                 if (mode === 'merge') {
-                    if (!confirm(`解析到 ${validation.normalizedRows.length} 条学生记录，确定【增量导入】吗？将更新同名学生并新增不存在学生。`)) return;
                     const incoming = validation.normalizedRows.map(({ excelRow, ...student }) => student).filter(s => s.name);
                     const list = Array.isArray(students) ? students : [];
-                    const byName = new Map(list.map(s => [normalizeName(s.name), s]));
-                    const updates = new Map(incoming.map(s => [normalizeName(s.name), s]));
+                    const byStudentNoList = new Map();
+                    const byNameList = new Map();
+                    list.forEach(s => {
+                        const no = normalizeStudentNo(s.studentNo);
+                        if (no) {
+                            if (!byStudentNoList.has(no)) byStudentNoList.set(no, []);
+                            byStudentNoList.get(no).push(s);
+                        }
+                        const nameKey = normalizeName(s.name);
+                        if (nameKey) {
+                            if (!byNameList.has(nameKey)) byNameList.set(nameKey, []);
+                            byNameList.get(nameKey).push(s);
+                        }
+                    });
+                    const mergeConflicts = [];
+                    const seenIncomingStudentNos = new Set();
+                    const matchedExistingIds = new Set();
+                    const patchByExistingId = new Map();
+                    const additions = [];
+                    validation.normalizedRows.forEach(row => {
+                        if (!row.name) return;
+                        const { excelRow, ...patch } = row;
+                        const no = normalizeStudentNo(patch.studentNo);
+                        const nameKey = normalizeName(patch.name);
+                        let target = null;
+                        if (no) {
+                            if (seenIncomingStudentNos.has(no)) {
+                                mergeConflicts.push(`第 ${excelRow} 行：导入表格中存在重复学号 ${no}`);
+                                return;
+                            }
+                            seenIncomingStudentNos.add(no);
+                            const noMatches = byStudentNoList.get(no) || [];
+                            if (noMatches.length > 1) {
+                                mergeConflicts.push(`第 ${excelRow} 行：现有名单存在多个重复学号 ${no}，请先人工核对`);
+                                return;
+                            }
+                            if (noMatches.length === 1) {
+                                const candidate = noMatches[0];
+                                if (normalizeName(candidate.name) !== nameKey) {
+                                    mergeConflicts.push(`第 ${excelRow} 行：学号 ${no} 已绑定学生“${candidate.name}”，与导入姓名“${patch.name}”不一致`);
+                                    return;
+                                }
+                                target = candidate;
+                            } else {
+                                const nameMatches = byNameList.get(nameKey) || [];
+                                if (nameMatches.length > 1) {
+                                    mergeConflicts.push(`第 ${excelRow} 行：班内存在多名同名学生“${patch.name}”，请先核对学号`);
+                                    return;
+                                }
+                                if (nameMatches.length === 1) {
+                                    const nameMatch = nameMatches[0];
+                                    const existingNo = normalizeStudentNo(nameMatch.studentNo);
+                                    if (existingNo && existingNo !== no) {
+                                        mergeConflicts.push(`第 ${excelRow} 行：姓名“${patch.name}”现绑定学号 ${existingNo}，与导入学号 ${no} 冲突，请核对后再操作`);
+                                        return;
+                                    }
+                                    target = nameMatch;
+                                }
+                            }
+                        } else {
+                            const nameMatches = byNameList.get(nameKey) || [];
+                            if (nameMatches.length > 1) {
+                                mergeConflicts.push(`第 ${excelRow} 行：班内存在多名同名学生“${patch.name}”，请补充学号后再增量导入`);
+                                return;
+                            }
+                            target = nameMatches[0] || null;
+                        }
+                        if (target) {
+                            if (matchedExistingIds.has(String(target.id))) {
+                                mergeConflicts.push(`第 ${excelRow} 行：与先前行重复匹配到学生“${target.name}”`);
+                                return;
+                            }
+                            matchedExistingIds.add(String(target.id));
+                            patchByExistingId.set(String(target.id), patch);
+                        } else {
+                            additions.push(patch);
+                        }
+                    });
+                    if (mergeConflicts.length > 0) {
+                        alert(['增量导入检测到身份学号冲突，已取消写入：', ...mergeConflicts.slice(0, 10)].join('\n'));
+                        return;
+                    }
+                    if (!confirm(`解析到 ${incoming.length} 条学生记录，确定【增量导入】吗？将优先按学号匹配更新，无冲突时按姓名补充并新增不存在学生。`)) return;
                     const updated = list.map(s => {
-                        const key = normalizeName(s.name);
-                        const patch = updates.get(key);
-                        if (!patch) return s;
-                        return { ...s, ...patch };
+                        const patch = patchByExistingId.get(String(s.id));
+                        return patch ? { ...s, ...patch } : s;
                     });
                     const now = Date.now();
-                    const additions = incoming
-                        .filter(s => !byName.has(normalizeName(s.name)))
-                        .map((s, idx) => ({ id: now + idx, ...s, zizai: 0, balance: 0, penalty: 0 }));
-                    const nextStudents = [...updated, ...additions];
+                    const addedRows = additions.map((s, idx) => ({ id: now + idx, ...s, zizai: 0, balance: 0, penalty: 0 }));
+                    const nextStudents = [...updated, ...addedRows];
                     const nextStudentProfiles = restoreStudentProfilesFromData({ students: nextStudents }, studentProfiles, list);
                     return persistStudentRosterChanges({
                         nextStudents,

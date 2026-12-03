@@ -124,13 +124,30 @@ const createAuthAdapter = ({ db, hashPassword, verifyPassword, generateToken, on
 
     const getCapabilities = () => {
         const deployment = getDeploymentSettings(db);
-        const ssoEnabled = deployment.mode === 'school' && deployment.settings?.sso?.enabled === true;
+        const ssoConfig = deployment.settings?.sso && typeof deployment.settings.sso === 'object'
+            ? deployment.settings.sso
+            : {};
+        const ssoEnabled = deployment.mode === 'school' && ssoConfig.enabled === true;
+        const allowRegistration = deployment.mode !== 'school' || deployment.settings?.allowPublicRegistration === true;
+        const envPublicBase = typeof process.env.CLASSMANAGER_PUBLIC_BASE_URL === 'string'
+            ? process.env.CLASSMANAGER_PUBLIC_BASE_URL.trim()
+            : '';
+        const hasPublicCallback = Boolean(
+            (typeof ssoConfig.callbackUrl === 'string' && ssoConfig.callbackUrl.trim())
+            || envPublicBase
+        );
         return {
             mode: deployment.mode,
             schoolName: deployment.schoolName,
+            allowRegistration,
             providers: ssoEnabled ? ['password', 'sso'] : ['password'],
             passwordLoginEnabled: true,
-            ssoEnabled
+            ssoEnabled,
+            ...(ssoEnabled ? {
+                ssoLabel: typeof ssoConfig.label === 'string' && ssoConfig.label.trim() ? ssoConfig.label.trim() : '校园统一认证',
+                ssoProtocol: typeof ssoConfig.protocol === 'string' && ssoConfig.protocol.trim() ? ssoConfig.protocol.trim() : 'signed_token',
+                ssoHasExternalUrl: Boolean(typeof ssoConfig.authorizeUrl === 'string' && ssoConfig.authorizeUrl.trim() && hasPublicCallback)
+            } : {})
         };
     };
 
@@ -151,7 +168,17 @@ const createAuthAdapter = ({ db, hashPassword, verifyPassword, generateToken, on
         return { ok: true, user, token };
     };
 
-    const registerPasswordUser = ({ username, password, email }) => {
+    const registerPasswordUser = ({ username, password, email, allowInSchoolMode = false }) => {
+        const deployment = getDeploymentSettings(db);
+        if (!allowInSchoolMode && deployment.mode === 'school' && deployment.settings?.allowPublicRegistration !== true) {
+            return {
+                ok: false,
+                status: 403,
+                code: 'SCHOOL_REGISTRATION_DISABLED',
+                error: '校园部署模式已关闭公开自助注册，请联系学校管理员开通账号或使用校园统一认证登录'
+            };
+        }
+
         const normalizedUsername = normalizeUsername(username);
         const rawPassword = String(password || '');
         const trimmedEmail = String(email || '').trim();

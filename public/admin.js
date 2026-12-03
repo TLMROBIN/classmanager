@@ -23,7 +23,20 @@
         row.className = 'hover:bg-gray-50';
 
         row.appendChild(createCell(String(user.id ?? '-'), 'px-4 py-3 text-sm text-gray-600'));
-        row.appendChild(createCell(user.username || '-', 'px-4 py-3 text-sm font-medium text-gray-800'));
+
+        const nameCell = document.createElement('td');
+        nameCell.className = 'px-4 py-3 text-sm font-medium text-gray-800';
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = user.username || '-';
+        nameCell.appendChild(nameSpan);
+        if (user.sso_uid) {
+            const ssoBadge = document.createElement('span');
+            ssoBadge.className = 'ml-2 px-1.5 py-0.5 rounded text-[11px] font-mono bg-indigo-50 text-indigo-700';
+            ssoBadge.textContent = `SSO: ${user.sso_uid}`;
+            nameCell.appendChild(ssoBadge);
+        }
+        row.appendChild(nameCell);
+
         row.appendChild(createCell(user.email || '-', 'px-4 py-3 text-sm text-gray-500'));
 
         const roleCell = document.createElement('td');
@@ -64,6 +77,15 @@
         actionCell.appendChild(deleteButton);
 
         if (user.role !== 'admin') {
+            const bindSsoButton = document.createElement('button');
+            bindSsoButton.type = 'button';
+            bindSsoButton.className = 'text-indigo-600 hover:text-indigo-800 mr-3';
+            bindSsoButton.textContent = '绑定 SSO';
+            bindSsoButton.addEventListener('click', () => {
+                void bindUserSsoUid(user);
+            });
+            actionCell.insertBefore(bindSsoButton, deleteButton);
+
             const resetPasswordButton = document.createElement('button');
             resetPasswordButton.type = 'button';
             resetPasswordButton.className = 'text-orange-600 hover:text-orange-800 mr-3';
@@ -176,6 +198,26 @@
         await Promise.all([loadUsers(), loadStats()]);
     };
 
+    const bindUserSsoUid = async (user) => {
+        const nextVal = window.prompt(
+            `请输入用户「${user.username}」的校园统一认证标识 (sso_uid)，留空确定则解除绑定：`,
+            user.sso_uid || ''
+        );
+        if (nextVal === null) return;
+        const res = await fetchWithAuth(`/api/admin/users/${user.id}/sso-binding`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ssoUid: nextVal.trim() })
+        });
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        if (!data || !data.success) {
+            alert((data && data.error) || '绑定 SSO 失败');
+            return;
+        }
+        await loadUsers();
+    };
+
     const resetModal = document.getElementById('resetPasswordModal');
     const resetModalTitle = document.getElementById('resetModalTitle');
     const resetModalUser = document.getElementById('resetModalUser');
@@ -265,6 +307,196 @@
         if (e.key === 'Enter') void handleResetConfirm();
     });
 
+    const loadDeploymentSettings = async () => {
+        const res = await fetchWithAuth('/api/admin/deployment');
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        if (!data || !data.success) return;
+
+        const modeEl = document.getElementById('deployModeSelect');
+        const schoolEl = document.getElementById('deploySchoolName');
+        const tagEl = document.getElementById('deploymentStatusTag');
+        const ssoEnabledEl = document.getElementById('ssoEnabledCheckbox');
+        const ssoLabelEl = document.getElementById('ssoLabelInput');
+        const ssoProtocolEl = document.getElementById('ssoProtocolSelect');
+        const ssoAuthorizeEl = document.getElementById('ssoAuthorizeUrlInput');
+        const ssoCallbackEl = document.getElementById('ssoCallbackUrlInput');
+        const ssoIssuerEl = document.getElementById('ssoIssuerInput');
+        const ssoAudienceEl = document.getElementById('ssoAudienceInput');
+        const ssoAutoProvEl = document.getElementById('ssoAutoProvisionTeachers');
+        const secretStatusEl = document.getElementById('ssoSecretStatusText');
+
+        if (modeEl) modeEl.value = data.mode || 'personal';
+        if (schoolEl) schoolEl.value = data.schoolName || '';
+        if (tagEl) {
+            tagEl.textContent = data.mode === 'school' ? '校园模式' : '个人模式';
+            tagEl.className = data.mode === 'school'
+                ? 'px-2.5 py-1 rounded-full text-xs font-medium bg-indigo-100 text-indigo-700'
+                : 'px-2.5 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-600';
+        }
+        const sso = data.sso || {};
+        if (ssoEnabledEl) ssoEnabledEl.checked = sso.enabled === true;
+        if (ssoLabelEl) ssoLabelEl.value = sso.label || '校园统一认证';
+        if (ssoProtocolEl) ssoProtocolEl.value = sso.protocol || 'signed_token';
+        if (ssoAuthorizeEl) ssoAuthorizeEl.value = sso.authorizeUrl || '';
+        if (ssoCallbackEl) ssoCallbackEl.value = sso.callbackUrl || '';
+        if (ssoIssuerEl) ssoIssuerEl.value = sso.issuer || '';
+        if (ssoAudienceEl) ssoAudienceEl.value = sso.audience || '';
+        if (ssoAutoProvEl) ssoAutoProvEl.checked = sso.autoProvisionTeachers === true;
+        if (secretStatusEl) {
+            secretStatusEl.textContent = sso.hasSharedSecret ? '验签密钥状态：已配置（留空不改）' : '验签密钥状态：未配置';
+        }
+    };
+
+    const saveDeploymentSettings = async () => {
+        const mode = document.getElementById('deployModeSelect')?.value || 'personal';
+        const schoolName = document.getElementById('deploySchoolName')?.value || '';
+        const ssoEnabled = Boolean(document.getElementById('ssoEnabledCheckbox')?.checked);
+        const ssoLabel = document.getElementById('ssoLabelInput')?.value || '校园统一认证';
+        const ssoProtocol = document.getElementById('ssoProtocolSelect')?.value || 'signed_token';
+        const authorizeUrl = document.getElementById('ssoAuthorizeUrlInput')?.value || '';
+        const callbackUrl = document.getElementById('ssoCallbackUrlInput')?.value || '';
+        const issuer = document.getElementById('ssoIssuerInput')?.value || '';
+        const audience = document.getElementById('ssoAudienceInput')?.value || '';
+        const sharedSecret = document.getElementById('ssoSharedSecretInput')?.value || '';
+        const autoProvisionTeachers = Boolean(document.getElementById('ssoAutoProvisionTeachers')?.checked);
+
+        const res = await fetchWithAuth('/api/admin/deployment', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                mode,
+                schoolName,
+                sso: {
+                    enabled: ssoEnabled,
+                    label: ssoLabel,
+                    protocol: ssoProtocol,
+                    authorizeUrl,
+                    callbackUrl,
+                    issuer,
+                    audience,
+                    autoProvisionTeachers,
+                    ...(sharedSecret.trim() ? { sharedSecret: sharedSecret.trim() } : {})
+                }
+            })
+        });
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        if (!res.ok || !data?.success) {
+            alert((data && data.error) || '保存部署配置失败');
+            return;
+        }
+        const secretInput = document.getElementById('ssoSharedSecretInput');
+        if (secretInput) secretInput.value = '';
+        await loadDeploymentSettings();
+        alert('部署模式与 SSO 配置已保存');
+    };
+
+    const loadCatalogList = async () => {
+        const res = await fetchWithAuth('/api/admin/catalog');
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        const tbody = document.getElementById('catalogList');
+        if (!tbody) return;
+        tbody.textContent = '';
+
+        const rows = Array.isArray(data?.catalog) ? data.catalog : [];
+        if (rows.length === 0) {
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 4;
+            td.className = 'px-3 py-4 text-center text-gray-400';
+            td.textContent = '暂无全校班级目录';
+            tr.appendChild(td);
+            tbody.appendChild(tr);
+            return;
+        }
+
+        rows.forEach((item) => {
+            const tr = document.createElement('tr');
+            tr.appendChild(createCell(item.catalogCode, 'px-3 py-2 font-mono text-gray-700'));
+            tr.appendChild(createCell(item.displayName, 'px-3 py-2 text-gray-800 font-medium'));
+            tr.appendChild(createCell(
+                item.claimedClassId
+                    ? `已认领 (${item.ownerUsername || item.claimedClassId})`
+                    : item.assignedUsername
+                        ? `未认领（授权: ${item.assignedUsername}）`
+                        : '未认领（未指定教师）',
+                item.claimedClassId ? 'px-3 py-2 text-green-700' : 'px-3 py-2 text-gray-500'
+            ));
+            const actionTd = document.createElement('td');
+            actionTd.className = 'px-3 py-2 text-right';
+            if (!item.claimedClassId) {
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'text-red-600 hover:text-red-800';
+                delBtn.textContent = '删除';
+                delBtn.addEventListener('click', () => {
+                    void deleteCatalogItem(item.catalogCode);
+                });
+                actionTd.appendChild(delBtn);
+            }
+            tr.appendChild(actionTd);
+            tbody.appendChild(tr);
+        });
+    };
+
+    const addCatalogItem = async () => {
+        const catalogCode = document.getElementById('catalogCodeInput')?.value.trim() || '';
+        const gradeName = document.getElementById('catalogGradeInput')?.value.trim() || '';
+        const className = document.getElementById('catalogClassInput')?.value.trim() || '';
+        const assignedUsername = document.getElementById('catalogAssignedTeacherInput')?.value.trim() || '';
+        if (!catalogCode || !gradeName || !className) {
+            alert('目录编号、年级名称、班级名称均不能为空');
+            return;
+        }
+        const res = await fetchWithAuth('/api/admin/catalog', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                catalogCode,
+                gradeName,
+                className,
+                displayName: `${gradeName}${className}`,
+                ...(assignedUsername ? { assignedUsername } : {})
+            })
+        });
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        if (!res.ok || !data?.success) {
+            alert((data && data.error) || '保存班级目录失败');
+            return;
+        }
+        document.getElementById('catalogCodeInput').value = '';
+        document.getElementById('catalogGradeInput').value = '';
+        document.getElementById('catalogClassInput').value = '';
+        const assignEl = document.getElementById('catalogAssignedTeacherInput');
+        if (assignEl) assignEl.value = '';
+        await loadCatalogList();
+    };
+
+    const deleteCatalogItem = async (code) => {
+        const res = await fetchWithAuth('/api/admin/catalog/' + encodeURIComponent(code), {
+            method: 'DELETE'
+        });
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        if (!res.ok || !data?.success) {
+            alert((data && data.error) || '删除目录失败');
+            return;
+        }
+        await loadCatalogList();
+    };
+
+    const saveDeploymentBtn = document.getElementById('saveDeploymentBtn');
+    if (saveDeploymentBtn) {
+        saveDeploymentBtn.addEventListener('click', () => { void saveDeploymentSettings(); });
+    }
+    const addCatalogBtn = document.getElementById('addCatalogBtn');
+    if (addCatalogBtn) {
+        addCatalogBtn.addEventListener('click', () => { void addCatalogItem(); });
+    }
+
     document.getElementById('logoutBtn').addEventListener('click', () => {
         void window.__logout__();
     });
@@ -290,7 +522,7 @@
                 badge.classList.remove('hidden');
             }
 
-            await Promise.all([loadStats(), loadUsers()]);
+            await Promise.all([loadStats(), loadUsers(), loadDeploymentSettings(), loadCatalogList()]);
         } catch (error) {
             console.error('初始化管理员后台失败:', error);
             alert(error.message || '无法验证登录状态，请刷新重试');

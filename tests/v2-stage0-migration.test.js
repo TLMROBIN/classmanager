@@ -12,6 +12,7 @@ const Database = require('better-sqlite3');
 const { LEGACY_SCHEMA_SQL, ensureSchema } = require('../database/schema');
 const { hashPassword } = require('../utils/password');
 const { STANDARD_POINT_CATEGORIES } = require('../kernel/taxonomy');
+const { SCHEMA_VERSION, APP_VERSION } = require('../utils/health');
 const { STD_EVENTS, createEventBus } = require('../kernel/event-bus');
 const { ensureOfficialPluginCatalog } = require('../kernel/plugins');
 const { ensureDeploymentSettings } = require('../kernel/auth-adapter');
@@ -477,7 +478,7 @@ test('Stage 0 migration dry-run, lossless migration, idempotency, live server & 
 
                 const healthRes = await requestJson(baseUrl, '/api/health');
                 assert.equal(healthRes.status, 200);
-                assert.equal(healthRes.body.checks.database.schemaVersion, '2.0-stage0');
+                assert.equal(healthRes.body.checks.database.schemaVersion, SCHEMA_VERSION);
                 assert.equal(healthRes.body.checks.database.deploymentMode, 'school');
 
                 const providersRes = await requestJson(baseUrl, '/api/auth/providers');
@@ -487,8 +488,8 @@ test('Stage 0 migration dry-run, lossless migration, idempotency, live server & 
                 assert.equal(providersRes.body.passwordLoginEnabled, true);
                 assert.deepEqual(providersRes.body.providers, ['password']);
                 assert.deepEqual(providersRes.body.runtime, {
-                    version: 'v2.0-stage0',
-                    schemaVersion: '2.0-stage0',
+                    version: APP_VERSION,
+                    schemaVersion: SCHEMA_VERSION,
                     deploymentMode: 'school',
                     deploymentLabel: '校园模式'
                 });
@@ -505,8 +506,8 @@ test('Stage 0 migration dry-run, lossless migration, idempotency, live server & 
                 const verifyRes = await requestJson(baseUrl, '/api/auth/verify', { headers: { Cookie: cookie } });
                 assert.equal(verifyRes.status, 200);
                 assert.deepEqual(verifyRes.body.runtime, {
-                    version: 'v2.0-stage0',
-                    schemaVersion: '2.0-stage0',
+                    version: APP_VERSION,
+                    schemaVersion: SCHEMA_VERSION,
                     deploymentMode: 'school',
                     deploymentLabel: '校园模式'
                 });
@@ -792,8 +793,8 @@ test('Stage 0 migration dry-run, lossless migration, idempotency, live server & 
                 assert.equal(providersRes.body.mode, 'personal');
                 assert.equal(providersRes.body.passwordLoginEnabled, true);
                 assert.deepEqual(providersRes.body.runtime, {
-                    version: 'v2.0-stage0',
-                    schemaVersion: '2.0-stage0',
+                    version: APP_VERSION,
+                    schemaVersion: SCHEMA_VERSION,
                     deploymentMode: 'personal',
                     deploymentLabel: '个人模式'
                 });
@@ -866,6 +867,64 @@ test('Stage 0 event bus emits std.*@1 events on store mutations', () => {
     assert.ok(eventNames.includes(STD_EVENTS.POINTS_CHANGED));
     assert.ok(eventNames.includes(STD_EVENTS.TASK_COMPLETED));
     assert.ok(eventNames.includes(STD_EVENTS.ATTENDANCE_RECORDED));
+
+    db.close();
+});
+
+test('Stage 0 lossless migration quarantines duplicate studentNo and preserves numeric/padded studentNo formatting', () => {
+    const { migrateDatabaseV1ToV2, verifyV1ToV2Migration } = require('../kernel/migrate-v1-to-v2');
+    const { readStudents, writeStudents } = require('../kernel/v2-store');
+
+    const db = new Database(':memory:');
+    db.pragma('foreign_keys = ON');
+    db.exec(LEGACY_SCHEMA_SQL);
+
+    db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (1, 'admin', ?, 'admin')")
+        .run(hashPassword('AdminPass123'));
+    db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (2, 't_dup_1', ?, 'user')")
+        .run(hashPassword('Pass1234'));
+    db.prepare("INSERT INTO users (id, username, password_hash, role) VALUES (3, 't_dup_2', ?, 'user')")
+        .run(hashPassword('Pass1234'));
+
+    const insertData = db.prepare('INSERT INTO class_data (user_id, data_key, data_value) VALUES (?, ?, ?)');
+    insertData.run(2, 'students', JSON.stringify([
+        { id: 's1', name: '张一', studentNo: 'S100', zizai: 5, penalty: 0, balance: 5 },
+        { id: 's2', name: '张二', studentNo: 'S100', zizai: 3, penalty: 0, balance: 3 },
+        { id: 's3', name: '数字号', studentNo: 202609, zizai: 2, penalty: 0, balance: 2 },
+        { id: 's4', name: '空格号', studentNo: ' 202610 ', zizai: 4, penalty: 0, balance: 4 }
+    ]));
+    insertData.run(2, '__meta', JSON.stringify({ updatedAt: 1000 }));
+    insertData.run(3, 'students', JSON.stringify([
+        { id: 'b1', name: '跨班重号', studentNo: 'S100', zizai: 1, penalty: 0, balance: 1 }
+    ]));
+    insertData.run(3, '__meta', JSON.stringify({ updatedAt: 1000 }));
+
+    const migrated = migrateDatabaseV1ToV2(db, { mode: 'school', schoolName: '重号测试学校' });
+    assert.equal(migrated.users.length, 2);
+    assert.ok(migrated.users.every((u) => u.status === 'migrated'));
+
+    const verification = verifyV1ToV2Migration(db);
+    assert.equal(verification.ok, true, `Unexpected verification errors: ${verification.errors.join('; ')}`);
+
+    const c2Students = readStudents(db, 'cls_u2');
+    assert.equal(c2Students.length, 4);
+    assert.equal(c2Students[0].studentNo, 'S100');
+    assert.equal(c2Students[1].studentNo, '');
+    assert.equal(c2Students[1].legacyConflictStudentNo, 'S100');
+    assert.strictEqual(c2Students[2].studentNo, 202609);
+    assert.strictEqual(c2Students[3].studentNo, ' 202610 ');
+
+    const c3Students = readStudents(db, 'cls_u3');
+    assert.equal(c3Students.length, 1);
+    assert.equal(c3Students[0].studentNo, '');
+    assert.equal(c3Students[0].legacyConflictStudentNo, 'S100');
+
+    // Default live save mode must remain strict and still reject assigning a conflicting studentNo
+    assert.throws(() => {
+        writeStudents(db, null, 'cls_u3', [
+            { id: 'b1', name: '跨班重号', studentNo: 'S100', zizai: 1, penalty: 0, balance: 1 }
+        ], { emitEvents: false });
+    }, (err) => err && err.status === 409 && err.code === 'STUDENT_NO_CONFLICT');
 
     db.close();
 });

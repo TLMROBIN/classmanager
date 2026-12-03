@@ -95,7 +95,10 @@ const V2_SCHEMA_SQL = `
         grade_name TEXT NOT NULL,
         class_name TEXT NOT NULL,
         display_name TEXT NOT NULL,
-        active INTEGER NOT NULL DEFAULT 1
+        active INTEGER NOT NULL DEFAULT 1,
+        assigned_teacher_id INTEGER,
+        assigned_sso_uid TEXT,
+        FOREIGN KEY (assigned_teacher_id) REFERENCES users(id) ON DELETE SET NULL
     );
 
     CREATE TABLE IF NOT EXISTS classes (
@@ -104,6 +107,8 @@ const V2_SCHEMA_SQL = `
         title TEXT NOT NULL,
         grade_label TEXT,
         owner_teacher_id INTEGER NOT NULL,
+        terminal_mode TEXT NOT NULL DEFAULT 'hybrid',
+        allow_kiosk_self_service INTEGER NOT NULL DEFAULT 0,
         tablet_session_mode TEXT NOT NULL DEFAULT 'personal',
         kiosk_playlist_json TEXT NOT NULL DEFAULT '[]',
         config_json TEXT NOT NULL DEFAULT '{}',
@@ -153,6 +158,8 @@ const V2_SCHEMA_SQL = `
         zizai REAL NOT NULL DEFAULT 0,
         penalty REAL NOT NULL DEFAULT 0,
         balance REAL NOT NULL DEFAULT 0,
+        pin_hash TEXT,
+        must_change_pin INTEGER NOT NULL DEFAULT 1,
         profile_json TEXT NOT NULL DEFAULT '{}',
         avatar_json TEXT NOT NULL DEFAULT '{}',
         joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -291,6 +298,84 @@ const V2_SCHEMA_SQL = `
         PRIMARY KEY (class_id, plugin_id, storage_key),
         FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS kiosk_pairing_codes (
+        code TEXT PRIMARY KEY,
+        class_id TEXT NOT NULL,
+        device_name TEXT NOT NULL DEFAULT '教室一体机',
+        created_by_teacher_id INTEGER NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        consumed_at_ms INTEGER,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE,
+        FOREIGN KEY (created_by_teacher_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_kiosk_pairing_class ON kiosk_pairing_codes(class_id, expires_at_ms);
+
+    CREATE TABLE IF NOT EXISTS kiosk_actor_sessions (
+        id TEXT PRIMARY KEY,
+        kiosk_device_id TEXT NOT NULL,
+        class_id TEXT NOT NULL,
+        enrollment_id TEXT NOT NULL,
+        actor_scope TEXT NOT NULL,
+        token_hash TEXT UNIQUE NOT NULL,
+        idle_timeout_ms INTEGER NOT NULL,
+        last_seen_at_ms INTEGER NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        revoked_at_ms INTEGER,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (kiosk_device_id) REFERENCES kiosk_devices(id) ON DELETE CASCADE,
+        FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE,
+        FOREIGN KEY (enrollment_id) REFERENCES class_enrollments(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_kiosk_actor_class_device ON kiosk_actor_sessions(class_id, kiosk_device_id);
+
+    CREATE TABLE IF NOT EXISTS student_sessions (
+        id TEXT PRIMARY KEY,
+        student_account_id TEXT NOT NULL,
+        enrollment_id TEXT NOT NULL,
+        class_id TEXT NOT NULL,
+        session_mode TEXT NOT NULL DEFAULT 'personal',
+        auth_method TEXT NOT NULL DEFAULT 'pin',
+        token_hash TEXT UNIQUE NOT NULL,
+        pin_fingerprint TEXT NOT NULL DEFAULT '',
+        last_seen_at_ms INTEGER NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        revoked_at_ms INTEGER,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (student_account_id) REFERENCES student_accounts(id) ON DELETE CASCADE,
+        FOREIGN KEY (enrollment_id) REFERENCES class_enrollments(id) ON DELETE CASCADE,
+        FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_student_sessions_account ON student_sessions(student_account_id);
+
+    CREATE TABLE IF NOT EXISTS sso_consumed_tokens (
+        replay_key TEXT PRIMARY KEY,
+        expires_at_ms INTEGER NOT NULL,
+        consumed_at_ms INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sso_consumed_exp ON sso_consumed_tokens(expires_at_ms);
+
+    CREATE TABLE IF NOT EXISTS class_whispers (
+        id TEXT PRIMARY KEY,
+        class_id TEXT NOT NULL,
+        enrollment_id TEXT NOT NULL,
+        student_name TEXT NOT NULL,
+        content TEXT NOT NULL,
+        teacher_reply TEXT,
+        replied_at_ms INTEGER,
+        read_at_ms INTEGER,
+        created_at_ms INTEGER NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE,
+        FOREIGN KEY (enrollment_id) REFERENCES class_enrollments(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_class_whispers_class_created ON class_whispers(class_id, created_at_ms DESC);
 `;
 
 const SCHEMA_SQL = `${LEGACY_SCHEMA_SQL}\n${V2_SCHEMA_SQL}`;
@@ -311,11 +396,140 @@ const V2_TABLES = Object.freeze([
     'exam_scores',
     'plugin_packages',
     'class_plugins',
-    'plugin_storage'
+    'plugin_storage',
+    'kiosk_pairing_codes',
+    'kiosk_actor_sessions',
+    'student_sessions',
+    'sso_consumed_tokens',
+    'class_whispers'
 ]);
+
+const ensureStage1Columns = (db) => {
+    const classCols = new Set(db.prepare('PRAGMA table_info(classes)').all().map((col) => col.name));
+    if (!classCols.has('terminal_mode')) {
+        db.exec("ALTER TABLE classes ADD COLUMN terminal_mode TEXT NOT NULL DEFAULT 'hybrid'");
+    }
+    if (!classCols.has('allow_kiosk_self_service')) {
+        db.exec('ALTER TABLE classes ADD COLUMN allow_kiosk_self_service INTEGER NOT NULL DEFAULT 0');
+    }
+
+    const userCols = new Set(db.prepare('PRAGMA table_info(users)').all().map((col) => col.name));
+    if (!userCols.has('sso_uid')) {
+        db.exec('ALTER TABLE users ADD COLUMN sso_uid TEXT');
+    }
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_sso_uid ON users(sso_uid) WHERE sso_uid IS NOT NULL');
+
+    const studentSessionCols = new Set(db.prepare('PRAGMA table_info(student_sessions)').all().map((col) => col.name));
+    if (!studentSessionCols.has('auth_method')) {
+        db.exec("ALTER TABLE student_sessions ADD COLUMN auth_method TEXT NOT NULL DEFAULT 'pin'");
+    }
+
+    const catalogCols = new Set(db.prepare('PRAGMA table_info(school_class_catalog)').all().map((col) => col.name));
+    if (!catalogCols.has('assigned_teacher_id')) {
+        db.exec('ALTER TABLE school_class_catalog ADD COLUMN assigned_teacher_id INTEGER REFERENCES users(id) ON DELETE SET NULL');
+    }
+    if (!catalogCols.has('assigned_sso_uid')) {
+        db.exec('ALTER TABLE school_class_catalog ADD COLUMN assigned_sso_uid TEXT');
+    }
+
+    const enrollCols = new Set(db.prepare('PRAGMA table_info(class_enrollments)').all().map((col) => col.name));
+    if (!enrollCols.has('pin_hash')) {
+        db.exec('ALTER TABLE class_enrollments ADD COLUMN pin_hash TEXT');
+    }
+    if (!enrollCols.has('must_change_pin')) {
+        db.exec('ALTER TABLE class_enrollments ADD COLUMN must_change_pin INTEGER NOT NULL DEFAULT 1');
+    }
+    if (!enrollCols.has('pin_hash') || !enrollCols.has('must_change_pin')) {
+        db.exec(`
+            UPDATE class_enrollments
+            SET pin_hash = (
+                SELECT sa.pin_hash FROM student_accounts sa WHERE sa.id = class_enrollments.student_account_id
+            ),
+                must_change_pin = COALESCE((
+                SELECT sa.must_change_pin FROM student_accounts sa WHERE sa.id = class_enrollments.student_account_id
+            ), 1)
+            WHERE pin_hash IS NULL
+              AND (
+                  SELECT COUNT(*)
+                  FROM class_enrollments ce2
+                  WHERE ce2.student_account_id = class_enrollments.student_account_id
+              ) = 1
+        `);
+    }
+
+    const unlinkedNoRows = db.prepare(`
+        SELECT ce.id, ce.profile_json
+        FROM class_enrollments ce
+        INNER JOIN student_accounts sa ON sa.id = ce.student_account_id
+        WHERE sa.student_no IS NULL OR trim(sa.student_no) = ''
+    `).all();
+    const updateQuarantinedProfileStmt = db.prepare('UPDATE class_enrollments SET profile_json = ? WHERE id = ?');
+    for (const row of unlinkedNoRows) {
+        try {
+            const profile = JSON.parse(row.profile_json || '{}');
+            if (!profile || typeof profile !== 'object') continue;
+            const rawNo = profile.rawStudentNo != null ? String(profile.rawStudentNo).trim() : '';
+            if (!rawNo) continue;
+            if (!profile.legacyConflictStudentNo) {
+                profile.legacyConflictStudentNo = rawNo;
+            }
+            profile.rawStudentNo = '';
+            updateQuarantinedProfileStmt.run(JSON.stringify(profile), row.id);
+        } catch (_) {
+            // Ignore malformed JSON profile rows
+        }
+    }
+
+    const candidateScoreRows = db.prepare(`
+        SELECT exam_archive_id, class_id, enrollment_id, student_key
+        FROM exam_scores
+        WHERE enrollment_id NOT LIKE 'review:%' AND enrollment_id NOT LIKE 'legacy:%'
+    `).all();
+    if (candidateScoreRows.length > 0) {
+        const allClassEnrollments = db.prepare(`
+            SELECT id, class_id, student_account_id, profile_json
+            FROM class_enrollments
+        `).all();
+        const enrollByClass = new Map();
+        const keyCountsByClass = new Map();
+        for (const enr of allClassEnrollments) {
+            if (!enrollByClass.has(enr.class_id)) enrollByClass.set(enr.class_id, new Map());
+            if (!keyCountsByClass.has(enr.class_id)) keyCountsByClass.set(enr.class_id, new Map());
+            let legacyKey = enr.student_account_id;
+            try {
+                const parsedProfile = JSON.parse(enr.profile_json || '{}');
+                if (parsedProfile && parsedProfile.legacyId != null) {
+                    legacyKey = String(parsedProfile.legacyId);
+                }
+            } catch (_) {
+                // Keep default student_account_id fallback
+            }
+            enrollByClass.get(enr.class_id).set(enr.id, { legacyKey });
+            const countsMap = keyCountsByClass.get(enr.class_id);
+            countsMap.set(legacyKey, (countsMap.get(legacyKey) || 0) + 1);
+        }
+
+        const markReviewScoreStmt = db.prepare(`
+            UPDATE exam_scores
+            SET enrollment_id = ?
+            WHERE exam_archive_id = ? AND student_key = ?
+        `);
+        for (const sRow of candidateScoreRows) {
+            const classEnrollMap = enrollByClass.get(sRow.class_id);
+            const countsMap = keyCountsByClass.get(sRow.class_id);
+            const matchedEnr = classEnrollMap ? classEnrollMap.get(sRow.enrollment_id) : null;
+            const cleanKey = String(sRow.student_key);
+            const keyCount = countsMap ? (countsMap.get(cleanKey) || 0) : 0;
+            if (!matchedEnr || keyCount > 1 || (matchedEnr.legacyKey !== cleanKey && keyCount > 0)) {
+                markReviewScoreStmt.run(`review:${cleanKey}`, sRow.exam_archive_id, sRow.student_key);
+            }
+        }
+    }
+};
 
 const ensureSchema = (db) => {
     db.exec(SCHEMA_SQL);
+    ensureStage1Columns(db);
 };
 
 const countAdmins = (db) => {

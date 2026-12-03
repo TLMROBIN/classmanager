@@ -285,7 +285,8 @@ const INITIAL_TREASURES = [
             message: h("g", null, h("path", { d: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" })),
             tasks: h("g", null, h("path", { d: "M8 2v4" }), h("path", { d: "M16 2v4" }), h("rect", { width: "18", height: "18", x: "3", y: "4", rx: "2" }), h("path", { d: "M3 10h18" }), h("path", { d: "M9 16l2 2 4-4" })),
             arrowLeft: h("g", null, h("line", { x1: "19", y1: "12", x2: "5", y2: "12" }), h("polyline", { points: "12 19 5 12 12 5" })),
-            arrowRight: h("g", null, h("line", { x1: "5", y1: "12", x2: "19", y2: "12" }), h("polyline", { points: "12 5 19 12 12 19" }))
+            arrowRight: h("g", null, h("line", { x1: "5", y1: "12", x2: "19", y2: "12" }), h("polyline", { points: "12 5 19 12 12 19" })),
+            monitor: h("g", null, h("rect", { x: "2", y: "3", width: "20", height: "14", rx: "2", ry: "2" }), h("line", { x1: "8", y1: "21", x2: "16", y2: "21" }), h("line", { x1: "12", y1: "17", x2: "12", y2: "21" }))
         };
             
         if (name === 'plus') return h("svg", { xmlns: "http://www.w3.org/2000/svg", width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round", className }, h("line", { x1: "12", y1: "5", x2: "12", y2: "19" }), h("line", { x1: "5", y1: "12", x2: "19", y2: "12" }));
@@ -531,6 +532,22 @@ const INITIAL_TREASURES = [
             requireAdminAuth
         });
         return window.__PetViewComponent__;
+    };
+
+    const getTerminalsView = () => {
+        if (window.__TerminalsViewComponent__) return window.__TerminalsViewComponent__;
+        if (typeof window.createTerminalsView !== 'function') return null;
+        window.__TerminalsViewComponent__ = window.createTerminalsView({
+            h,
+            useState,
+            useEffect,
+            useCallback,
+            Icon,
+            getTestRequestHeaders,
+            handleTestSessionApiError,
+            parseApiResponse
+        });
+        return window.__TerminalsViewComponent__;
     };
 
     const getSettingsView = () => {
@@ -806,6 +823,8 @@ const INITIAL_TREASURES = [
             setPetModuleStatus,
             settingsModuleStatus,
             setSettingsModuleStatus,
+            terminalsModuleStatus,
+            setTerminalsModuleStatus,
             displayStudents,
             testSessionId,
             setTestSessionId,
@@ -833,6 +852,7 @@ const INITIAL_TREASURES = [
         const TreasureView = getTreasureView();
         const PetView = petModuleStatus === 'ready' ? getPetView() : null;
         const SettingsView = settingsModuleStatus === 'ready' ? getSettingsView() : null;
+        const TerminalsView = terminalsModuleStatus === 'ready' ? getTerminalsView() : null;
         const ProfileView = profileModuleStatus === 'ready' ? getProfileView() : null;
         const TasksView = tasksModuleStatus === 'ready' ? getTasksView() : null;
         const BattleView = battleModuleStatus === 'ready' ? getBattleView() : null;
@@ -972,6 +992,24 @@ const INITIAL_TREASURES = [
         }, [activeTab, settingsModuleStatus, loadWeeklyReportHelperScripts]);
 
         useEffect(() => {
+            if (activeTab !== 'terminals' || terminalsModuleStatus === 'ready' || terminalsModuleStatus === 'loading') return;
+            setTerminalsModuleStatus('loading');
+            loadScriptOnce('teacher/terminals-module.js')
+                .then(() => {
+                    if (typeof window.createTerminalsView === 'function') {
+                        getTerminalsView();
+                        setTerminalsModuleStatus('ready');
+                    } else {
+                        setTerminalsModuleStatus('error');
+                    }
+                })
+                .catch(err => {
+                    console.error('加载三端协同模块失败:', err);
+                    setTerminalsModuleStatus('error');
+                });
+        }, [activeTab, terminalsModuleStatus]);
+
+        useEffect(() => {
             if (testMode && testSessionId) {
                 applyTestRuntimeContext({
                     enabled: true,
@@ -1006,6 +1044,7 @@ const INITIAL_TREASURES = [
             persistData,
             persistDataPatch,
             persistManagedPatch,
+            fetchFromServer,
             fetchAttendanceData,
             realDataReady,
             handleAttendanceCheckIn,
@@ -1620,6 +1659,32 @@ const INITIAL_TREASURES = [
                             ),
                             settingsModuleStatus === 'error' && h("button", {
                                 onClick: () => setSettingsModuleStatus('idle'),
+                                className: "px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
+                            }, "重试")
+                        )
+                ),
+                activeTab === 'terminals' && (
+                    terminalsModuleStatus === 'ready' && TerminalsView
+                        ? h(TerminalsView, {
+                            testMode,
+                            testSessionId,
+                            onRefreshClassData: () => fetchFromServer({
+                                isAuto: true,
+                                allowDirtyOverride: true,
+                                successAlert: false,
+                                emptyAlert: false,
+                                errorAlert: false
+                            })
+                        })
+                        : h("div", { className: "bg-white rounded-xl shadow-sm p-8 text-center space-y-3" },
+                            h("div", { className: "text-lg font-bold text-gray-800" },
+                                terminalsModuleStatus === 'error' ? "三端控制台加载失败" : "三端控制台加载中"
+                            ),
+                            h("div", { className: "text-sm text-gray-500" },
+                                terminalsModuleStatus === 'error' ? "请重试加载三端协同模块。" : "首次打开三端控制台时会按需加载模块。"
+                            ),
+                            terminalsModuleStatus === 'error' && h("button", {
+                                onClick: () => setTerminalsModuleStatus('idle'),
                                 className: "px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
                             }, "重试")
                         )

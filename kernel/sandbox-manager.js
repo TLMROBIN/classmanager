@@ -113,6 +113,21 @@ const createTestSandboxManager = ({ mainDb, mainDbPath }) => {
             copyTableRows(
                 mainDb,
                 sandboxDb,
+                'school_class_catalog',
+                `SELECT
+                    catalog_code,
+                    grade_name,
+                    class_name,
+                    display_name,
+                    active,
+                    CASE WHEN assigned_teacher_id IN (${teacherPlaceholders}) THEN assigned_teacher_id ELSE NULL END AS assigned_teacher_id,
+                    assigned_sso_uid
+                 FROM school_class_catalog`,
+                teacherIdList
+            );
+            copyTableRows(
+                mainDb,
+                sandboxDb,
                 'maintenance_credentials',
                 'SELECT * FROM maintenance_credentials WHERE user_id = ?',
                 [normalizedUserId]
@@ -130,7 +145,6 @@ const createTestSandboxManager = ({ mainDb, mainDbPath }) => {
                 copyTableRows(mainDb, sandboxDb, 'classes', `SELECT * FROM classes WHERE id IN (${classPlaceholders})`, classIds);
                 copyTableRows(mainDb, sandboxDb, 'class_teachers', `SELECT * FROM class_teachers WHERE class_id IN (${classPlaceholders})`, classIds);
                 copyTableRows(mainDb, sandboxDb, 'class_roles', `SELECT * FROM class_roles WHERE class_id IN (${classPlaceholders})`, classIds);
-                copyTableRows(mainDb, sandboxDb, 'kiosk_devices', `SELECT * FROM kiosk_devices WHERE class_id IN (${classPlaceholders})`, classIds);
                 copyTableRows(
                     mainDb,
                     sandboxDb,
@@ -155,9 +169,11 @@ const createTestSandboxManager = ({ mainDb, mainDbPath }) => {
                 copyTableRows(mainDb, sandboxDb, 'exam_scores', `SELECT * FROM exam_scores WHERE class_id IN (${classPlaceholders})`, classIds);
                 copyTableRows(mainDb, sandboxDb, 'class_plugins', `SELECT * FROM class_plugins WHERE class_id IN (${classPlaceholders})`, classIds);
                 copyTableRows(mainDb, sandboxDb, 'plugin_storage', `SELECT * FROM plugin_storage WHERE class_id IN (${classPlaceholders})`, classIds);
+                copyTableRows(mainDb, sandboxDb, 'class_whispers', `SELECT * FROM class_whispers WHERE class_id IN (${classPlaceholders})`, classIds);
             }
         })();
 
+        sandboxDb.pragma('user_version = 2');
         openSandboxes.set(normalizedSessionId, { db: sandboxDb, filePath, userId: normalizedUserId });
         return sandboxDb;
     };
@@ -173,6 +189,16 @@ const createTestSandboxManager = ({ mainDb, mainDbPath }) => {
 
         const sandboxDb = openSandboxDb(filePath);
         ensureSchema(sandboxDb);
+        const sandboxVersion = Number(sandboxDb.pragma('user_version', { simple: true })) || 0;
+        if (sandboxVersion < 2) {
+            sandboxDb.transaction(() => {
+                sandboxDb.prepare('DELETE FROM kiosk_actor_sessions').run();
+                sandboxDb.prepare('DELETE FROM kiosk_pairing_codes').run();
+                sandboxDb.prepare('DELETE FROM kiosk_devices').run();
+                sandboxDb.prepare('DELETE FROM student_sessions').run();
+            })();
+            sandboxDb.pragma('user_version = 2');
+        }
         openSandboxes.set(normalizedId, { db: sandboxDb, filePath });
         return sandboxDb;
     };

@@ -103,6 +103,7 @@
             const [battleModuleStatus, setBattleModuleStatus] = useState(() => getInitialModuleStatus('createBattleView'));
             const [petModuleStatus, setPetModuleStatus] = useState(() => getInitialModuleStatus('createPetView'));
             const [settingsModuleStatus, setSettingsModuleStatus] = useState(getInitialSettingsModuleStatus);
+            const [terminalsModuleStatus, setTerminalsModuleStatus] = useState(() => getInitialModuleStatus('createTerminalsView'));
             const [testSessionId, setTestSessionId] = useState(initialTestSessionState.sessionId || '');
             const [testMode, setTestMode] = useState(Boolean(initialTestSessionState.sessionId));
             const [simTime, setSimTime] = useState(initialTestSessionState.simTimeMs || Date.now());
@@ -165,6 +166,8 @@
                 setPetModuleStatus,
                 settingsModuleStatus,
                 setSettingsModuleStatus,
+                terminalsModuleStatus,
+                setTerminalsModuleStatus,
                 displayStudents,
                 testSessionId,
                 setTestSessionId,

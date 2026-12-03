@@ -110,6 +110,9 @@
         className: '班级自在管理系统',
         scoreNames: { bonus: '自在值', penalty: '不自在值' },
         dashboardBoards: { san: false, future: false },
+        publicPenaltyFeed: true,
+        allowKioskCheckin: true,
+        requireMessageApproval: true,
         quotes: [...DEFAULT_QUOTES],
         recordCategoryPendingMigrated: false,
         enabledFeatures: {
@@ -358,6 +361,9 @@
                 if (typeof userConfig.dashboardBoards[key] === 'boolean') merged.dashboardBoards[key] = userConfig.dashboardBoards[key];
             }
         }
+        if (typeof userConfig.publicPenaltyFeed === 'boolean') merged.publicPenaltyFeed = userConfig.publicPenaltyFeed;
+        if (typeof userConfig.allowKioskCheckin === 'boolean') merged.allowKioskCheckin = userConfig.allowKioskCheckin;
+        if (typeof userConfig.requireMessageApproval === 'boolean') merged.requireMessageApproval = userConfig.requireMessageApproval;
         if (userConfig.quotes !== undefined) merged.quotes = userConfig.quotes;
         if (userConfig.recordCategoryPendingMigrated !== undefined) merged.recordCategoryPendingMigrated = userConfig.recordCategoryPendingMigrated;
 
