@@ -88,6 +88,9 @@
             const [terminalSettings, setTerminalSettings] = useState(null);
             const [catalog, setCatalog] = useState([]);
             const [selectedCatalogCode, setSelectedCatalogCode] = useState('');
+            const [claimPassword, setClaimPassword] = useState('');
+            const [claimNote, setClaimNote] = useState('');
+            const [claimRequest, setClaimRequest] = useState(null);
             const [devices, setDevices] = useState([]);
             const [deviceNameInput, setDeviceNameInput] = useState('教室前屏一体机');
             const [latestPairing, setLatestPairing] = useState(null);
@@ -172,8 +175,15 @@
                 if (settings.deploymentMode === 'school') {
                     const catRes = await apiRequest('/api/teacher/catalog');
                     setCatalog(Array.isArray(catRes.catalog) ? catRes.catalog : []);
+                    try {
+                        const reqRes = await apiRequest('/api/teacher/class/claim-request');
+                        setClaimRequest(reqRes.request || null);
+                    } catch (_) {
+                        setClaimRequest(null);
+                    }
                 } else {
                     setCatalog([]);
+                    setClaimRequest(null);
                 }
             }, [apiRequest]);
 
@@ -290,17 +300,39 @@
                     showToast('error', '请先选择要认领的班级目录');
                     return;
                 }
+                if (!claimPassword) {
+                    showToast('error', '请输入当前账号的登录密码以验证身份');
+                    return;
+                }
                 setLoading(true);
                 try {
                     const res = await apiRequest('/api/teacher/class/claim', {
                         method: 'POST',
-                        body: { catalogCode: selectedCatalogCode }
+                        body: { catalogCode: selectedCatalogCode, password: claimPassword, note: claimNote }
                     });
+                    setClaimPassword('');
                     await loadSettingsAndCatalog();
-                    await refreshParentClassData();
-                    showToast('success', `已认领并绑定班级：${res.title || selectedCatalogCode}`);
+                    if (res.status === 'pending_approval') {
+                        showToast('success', `认领申请已提交，等待管理员审核：${res.displayName || selectedCatalogCode}`);
+                    } else {
+                        await refreshParentClassData();
+                        showToast('success', `已认领并绑定班级：${res.title || selectedCatalogCode}`);
+                    }
                 } catch (err) {
                     showToast('error', err.message || '认领失败');
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            const handleCancelClaimRequest = async () => {
+                setLoading(true);
+                try {
+                    await apiRequest('/api/teacher/class/claim-request', { method: 'DELETE' });
+                    await loadSettingsAndCatalog();
+                    showToast('success', '已撤销认领申请');
+                } catch (err) {
+                    showToast('error', err.message || '撤销失败');
                 } finally {
                     setLoading(false);
                 }
@@ -929,14 +961,14 @@
                                                 h("option", {
                                                     key: item.catalogCode,
                                                     value: item.catalogCode,
-                                                    disabled: Boolean(item.claimedByOther || item.canClaim === false)
+                                                disabled: Boolean(item.claimedByOther)
                                                 }, `${item.displayName} (${item.catalogCode})${
                                                     item.claimedByOther
                                                         ? ' [已被其他老师认领]'
                                                         : item.claimedByMe
                                                         ? ' [当前班级]'
-                                                        : item.canClaim === false
-                                                        ? ' [未指派，请联系管理员授权]'
+                                                        : item.canRequest
+                                                        ? ' [需管理员审核]'
                                                         : ''
                                                 }`)
                                             )
@@ -947,6 +979,31 @@
                                             disabled: loading || !selectedCatalogCode,
                                             className: "min-h-[44px] px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium disabled:opacity-50"
                                         }, "认领绑定")
+                                    ),
+                                    !terminalSettings.catalogCode && h("div", { className: "grid grid-cols-1 sm:grid-cols-2 gap-2" },
+                                        h("input", {
+                                            type: "password",
+                                            value: claimPassword,
+                                            autoComplete: "current-password",
+                                            onChange: (e) => setClaimPassword(e.target.value),
+                                            placeholder: "当前账号登录密码（验证身份）",
+                                            className: "min-h-[44px] px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                                        }),
+                                        h("input", {
+                                            type: "text",
+                                            value: claimNote,
+                                            maxLength: 200,
+                                            onChange: (e) => setClaimNote(e.target.value),
+                                            placeholder: "备注（可选，如：任教班级说明）",
+                                            className: "min-h-[44px] px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                                        })
+                                    ),
+                                    claimRequest && claimRequest.status === 'pending' && h("div", { className: "flex items-center justify-between bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs text-amber-800" },
+                                        h("span", null, `认领申请「${claimRequest.displayName}」等待管理员审核中`),
+                                        h("button", { type: "button", onClick: handleCancelClaimRequest, className: "text-amber-900 underline" }, "撤销申请")
+                                    ),
+                                    claimRequest && claimRequest.status === 'rejected' && h("div", { className: "bg-red-50 border border-red-200 rounded-lg px-3 py-2 text-xs text-red-700" },
+                                        `认领申请「${claimRequest.displayName}」未通过${claimRequest.reviewNote ? `：${claimRequest.reviewNote}` : ''}`
                                     )
                                 )
                                 : h("p", { className: "text-xs text-gray-500 leading-relaxed" },

@@ -338,6 +338,47 @@ const createTerminalAuthHelpers = ({
         }
     };
 
+    // 统一认证教师首次登录且未绑定本系统账号时，签发短时「绑定票据」，
+    // 教师需用原系统账号密码证明身份后才能完成 sso_uid 绑定（合并为同一教师身份）。
+    const ssoBindTicketKey = crypto.createHmac('sha256', baseStateSecret)
+        .update('classmanager:sso-teacher-bind-ticket:v1')
+        .digest();
+
+    const createSsoBindTicket = ({ ssoUid, name = '', catalogCodes = [], ttlSec = 600 }) => (
+        jwt.sign(
+            {
+                typ: 'sso_teacher_bind',
+                uid: String(ssoUid),
+                name: String(name || '').slice(0, 64),
+                codes: Array.isArray(catalogCodes) ? catalogCodes.map(String).slice(0, 50) : [],
+                jti: crypto.randomBytes(12).toString('hex')
+            },
+            ssoBindTicketKey,
+            { algorithm: 'HS256', expiresIn: ttlSec }
+        )
+    );
+
+    const verifySsoBindTicket = (rawTicket) => {
+        const ticket = typeof rawTicket === 'string' ? rawTicket.trim() : '';
+        if (!ticket) return null;
+        try {
+            const decoded = jwt.verify(ticket, ssoBindTicketKey, {
+                algorithms: ['HS256'],
+                clockTimestamp: Math.floor(Date.now() / 1000)
+            });
+            if (!decoded || decoded.typ !== 'sso_teacher_bind' || !decoded.uid || !decoded.jti) return null;
+            return {
+                ssoUid: String(decoded.uid),
+                name: String(decoded.name || ''),
+                catalogCodes: Array.isArray(decoded.codes) ? decoded.codes.map(String) : [],
+                jti: String(decoded.jti),
+                exp: Number(decoded.exp) || 0
+            };
+        } catch (_) {
+            return null;
+        }
+    };
+
     const getEnvLimiterScope = (req) => (
         req?.testSession?.id ? `sb:${String(req.testSession.id)}` : 'formal'
     );
@@ -1243,11 +1284,18 @@ const createTerminalAuthHelpers = ({
             }
 
             if (!user) {
+                const unboundCatalogCodes = Array.from(new Set([
+                    ...(typeof decoded.catalogCode === 'string' && decoded.catalogCode.trim() ? [decoded.catalogCode.trim()] : []),
+                    ...(Array.isArray(decoded.catalogCodes)
+                        ? decoded.catalogCodes.map((c) => String(c || '').trim()).filter(Boolean)
+                        : [])
+                ]));
                 return {
                     ok: false,
                     status: 404,
                     code: 'SSO_TEACHER_NOT_BOUND',
-                    error: '该校园账号尚未绑定本系统教师账号，请联系管理员在后台完成统一认证绑定'
+                    error: '该校园账号尚未绑定本系统教师账号，请输入您原有系统账号的用户名和密码完成绑定，或联系管理员协助绑定',
+                    bindTicket: createSsoBindTicket({ ssoUid, name, catalogCodes: unboundCatalogCodes })
                 };
             }
 
@@ -1499,7 +1547,9 @@ const createTerminalAuthHelpers = ({
         studentAuthMiddleware,
         requirePinChangedMiddleware,
         verifyPinWithRateLimit,
-        verifyCampusSsoToken
+        verifyCampusSsoToken,
+        verifySsoBindTicket,
+        consumeSsoReplayJti
     };
 };
 

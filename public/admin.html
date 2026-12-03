@@ -137,6 +137,26 @@
                     </table>
                 </div>
             </div>
+
+            <div class="bg-white rounded-xl shadow-sm p-6 space-y-4">
+                <div>
+                    <h2 class="font-bold text-gray-800">班级认领申请（待审核）</h2>
+                    <p class="text-xs text-gray-500 mt-0.5">教师未被预先授权却想认领某个全校班级时，需在此审核；通过后该班级目录自动授权并绑定给申请教师</p>
+                </div>
+                <div class="border border-gray-200 rounded-lg overflow-hidden max-h-64 overflow-y-auto">
+                    <table class="w-full text-xs">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="px-3 py-2 text-left font-medium text-gray-500">教师账号</th>
+                                <th class="px-3 py-2 text-left font-medium text-gray-500">申请班级</th>
+                                <th class="px-3 py-2 text-left font-medium text-gray-500">备注</th>
+                                <th class="px-3 py-2 text-right font-medium text-gray-500">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody id="claimRequestList" class="divide-y divide-gray-100"></tbody>
+                    </table>
+                </div>
+            </div>
         </div>
 
         <div class="bg-white rounded-xl shadow-sm overflow-hidden">

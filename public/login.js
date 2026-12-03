@@ -265,6 +265,11 @@
                 handleAuthSuccess(data.user);
                 return;
             }
+            if (data && data.code === 'SSO_TEACHER_NOT_BOUND' && data.bindTicket) {
+                showSsoBindPanel(data.bindTicket);
+                showLoading(false);
+                return;
+            }
             alert((data && data.error) || '统一认证登录失败');
         } catch (error) {
             console.error('SSO 登录失败:', error);
@@ -274,6 +279,60 @@
     };
     if (ssoTokenSubmitButton) {
         ssoTokenSubmitButton.addEventListener('click', handleTeacherSsoToken);
+    }
+
+    let ssoBindTicket = '';
+    const showSsoBindPanel = (ticket) => {
+        ssoBindTicket = ticket;
+        const panel = document.getElementById('ssoBindPanel');
+        if (panel) panel.classList.remove('hidden');
+        const input = document.getElementById('ssoBindUsername');
+        if (input) input.focus();
+    };
+    const handleSsoBindSubmit = async () => {
+        const username = document.getElementById('ssoBindUsername')?.value.trim() || '';
+        const password = document.getElementById('ssoBindPassword')?.value || '';
+        if (!ssoBindTicket) {
+            alert('绑定凭据已失效，请重新使用统一认证登录');
+            return;
+        }
+        if (!username || !password) {
+            alert('请输入原系统账号的用户名和密码');
+            return;
+        }
+        showLoading(true);
+        try {
+            const res = await fetch('/api/auth/sso/teacher/bind', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ticket: ssoBindTicket, username, password })
+            });
+            const data = await parseJsonResponse(res);
+            if (res.ok && data && data.user) {
+                ssoBindTicket = '';
+                handleAuthSuccess(data.user);
+                return;
+            }
+            alert((data && data.error) || '绑定失败');
+        } catch (error) {
+            console.error('SSO 绑定失败:', error);
+            alert('网络错误，请重试');
+        }
+        showLoading(false);
+    };
+    const ssoBindSubmitButton = document.getElementById('ssoBindSubmitButton');
+    if (ssoBindSubmitButton) {
+        ssoBindSubmitButton.addEventListener('click', handleSsoBindSubmit);
+    }
+    try {
+        const hashMatch = /^#ssoBind=(.+)$/.exec(window.location.hash || '');
+        if (hashMatch) {
+            const ticket = decodeURIComponent(hashMatch[1]);
+            window.history.replaceState(null, '', window.location.pathname + window.location.search);
+            showSsoBindPanel(ticket);
+        }
+    } catch (_) {
+        // ignore malformed hash
     }
 
     void (async () => {

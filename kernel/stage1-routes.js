@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const path = require('path');
-const { hashPassword } = require('../utils/password');
+const { hashPassword, verifyPassword } = require('../utils/password');
 const { getDeploymentSettings } = require('./auth-adapter');
 const { createV2CompatStore, readPluginStorageRow, upsertPluginStorageValue, updateDomainFlag } = require('./v2-store');
 const {
@@ -243,7 +243,9 @@ const registerStage1Routes = ({
         studentAuthMiddleware,
         requirePinChangedMiddleware,
         verifyPinWithRateLimit,
-        verifyCampusSsoToken
+        verifyCampusSsoToken,
+        verifySsoBindTicket,
+        consumeSsoReplayJti
     } = authHelpers;
 
     // 物理终端数据防火墙：路由前缀级硬拦截（比通配符更早生效，覆盖子路径与全部 HTTP 方法）
@@ -691,9 +693,86 @@ const registerStage1Routes = ({
             expectedRole: 'teacher'
         });
         if (!result.ok) {
-            return res.status(result.status).json({ error: result.error, code: result.code });
+            return res.status(result.status).json({
+                error: result.error,
+                code: result.code,
+                ...(result.bindTicket ? { bindTicket: result.bindTicket } : {})
+            });
         }
         return sendAuthSuccess(req, res, result.user, result.accessToken);
+    });
+
+    // 统一认证教师首次登录：用原系统账号密码证明身份后，将校园账号绑定到该教师账号（身份合并）
+    app.post('/api/auth/sso/teacher/bind', (req, res) => {
+        if (req.headers['x-test-session'] || req.query?.testSession) {
+            return res.status(400).json({ error: '教师统一认证绑定不支持测试沙盒', code: 'SSO_SANDBOX_FORBIDDEN' });
+        }
+        const ticket = verifySsoBindTicket(req.body?.ticket);
+        if (!ticket) {
+            return res.status(401).json({ error: '绑定凭据无效或已过期，请重新使用统一认证登录', code: 'SSO_BIND_TICKET_INVALID' });
+        }
+        const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+        const password = typeof req.body?.password === 'string' ? req.body.password : '';
+        if (!username || !password) {
+            return res.status(400).json({ error: '请输入原系统账号的用户名和密码', code: 'SSO_BIND_CREDENTIALS_REQUIRED' });
+        }
+
+        const ipKey = `formal:ssobind:ip:${getClientIp(req)}`;
+        const userKey = `formal:ssobind:user:${username.toLowerCase()}`;
+        const ticketKey = `formal:ssobind:ticket:${ticket.jti}`;
+        for (const key of [ipKey, userKey, ticketKey]) {
+            const lock = pinRateLimiter.checkLocked(key);
+            if (lock.locked) {
+                return res.status(429).json({
+                    error: `验证尝试过于频繁，请 ${lock.retryAfterSec} 秒后再试`,
+                    code: 'SSO_BIND_LOCKED',
+                    retryAfterSec: lock.retryAfterSec
+                });
+            }
+        }
+
+        const user = db.prepare(`
+            SELECT id, username, email, role, created_at, sso_uid, password_hash
+            FROM users
+            WHERE lower(trim(username)) = lower(?)
+            LIMIT 1
+        `).get(username);
+        if (!user || user.role !== 'user' || !verifyPassword(password, user.password_hash)) {
+            [ipKey, userKey, ticketKey].forEach((key) => pinRateLimiter.recordFailure(key));
+            return res.status(401).json({ error: '用户名或密码错误', code: 'SSO_BIND_CREDENTIALS_INVALID' });
+        }
+        if (user.sso_uid && user.sso_uid !== ticket.ssoUid) {
+            return res.status(409).json({ error: '该系统账号已绑定其他校园账号，请联系管理员处理', code: 'SSO_ACCOUNT_ALREADY_BOUND' });
+        }
+        const uidOwner = db.prepare('SELECT id FROM users WHERE sso_uid = ? AND id != ?').get(ticket.ssoUid, user.id);
+        if (uidOwner) {
+            return res.status(409).json({ error: '该校园账号已绑定其他系统账号，请联系管理员处理', code: 'SSO_UID_ALREADY_BOUND' });
+        }
+
+        const nowMs = Date.now();
+        const consumed = consumeSsoReplayJti({
+            replayKey: `bind:${ticket.jti}`,
+            expiresAtMs: ticket.exp * 1000 + 5000,
+            nowMs
+        });
+        if (!consumed) {
+            return res.status(401).json({ error: '绑定凭据已被使用，请重新使用统一认证登录', code: 'SSO_BIND_TICKET_INVALID' });
+        }
+
+        db.transaction(() => {
+            db.prepare('UPDATE users SET sso_uid = ?, last_login = CURRENT_TIMESTAMP WHERE id = ?').run(ticket.ssoUid, user.id);
+            if (ticket.catalogCodes.length > 0) {
+                db.prepare(`
+                    INSERT INTO school_staff_roles (teacher_id, role, scope_json)
+                    VALUES (?, 'homeroom_catalog', ?)
+                    ON CONFLICT(teacher_id, role) DO UPDATE SET scope_json = excluded.scope_json
+                `).run(user.id, JSON.stringify({ catalogCodes: ticket.catalogCodes }));
+            }
+        })();
+        [ipKey, userKey, ticketKey].forEach((key) => pinRateLimiter.clear(key));
+
+        const sessionUser = { id: user.id, username: user.username, role: user.role };
+        return sendAuthSuccess(req, res, sessionUser, generateToken(sessionUser));
     });
 
     app.get('/api/auth/sso/callback', (req, res) => {
@@ -727,9 +806,13 @@ const registerStage1Routes = ({
             expectedNonce: parsedFlow.nonce
         });
         if (!result.ok) {
+            if (result.code === 'SSO_TEACHER_NOT_BOUND' && result.bindTicket && req.accepts(['html', 'json']) === 'html') {
+                return res.redirect(`/login.html#ssoBind=${encodeURIComponent(result.bindTicket)}`);
+            }
             return res.status(result.status).json({
                 error: result.error,
                 code: result.code,
+                ...(result.bindTicket ? { bindTicket: result.bindTicket } : {}),
                 ...(result.catalogCode ? { catalogCode: result.catalogCode, classDisplayName: result.classDisplayName } : {})
             });
         }
@@ -966,6 +1049,151 @@ const registerStage1Routes = ({
         return false;
     };
 
+    const applyCatalogClaim = (targetDb, classId, entry, nowMs) => {
+        const cls = targetDb.prepare('SELECT config_json FROM classes WHERE id = ?').get(classId);
+        const cfg = parseJsonSafe(cls?.config_json, {}) || {};
+        const sys = isPlainObject(cfg.systemConfig) ? cfg.systemConfig : {};
+        const nextCfg = {
+            ...cfg,
+            systemConfig: {
+                ...sys,
+                className: entry.display_name
+            }
+        };
+        targetDb.transaction(() => {
+            targetDb.prepare(`
+                UPDATE classes
+                SET catalog_code = ?, grade_label = ?, title = ?, config_json = ?
+                WHERE id = ?
+            `).run(entry.catalog_code, entry.grade_name, entry.display_name, JSON.stringify(nextCfg), classId);
+            updateDomainFlag(targetDb, classId, 'hasConfig', true);
+            bumpClassMetaUpdatedAt(targetDb, classId, nowMs);
+        })();
+    };
+
+    app.get('/api/teacher/class/claim-request', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        const store = getRequestDataStore(req);
+        const classId = store.ensureClassId();
+        const row = db.prepare(`
+            SELECT r.id, r.catalog_code, r.status, r.note, r.review_note, r.created_at_ms, r.reviewed_at_ms, scc.display_name
+            FROM class_claim_requests r
+            LEFT JOIN school_class_catalog scc ON scc.catalog_code = r.catalog_code
+            WHERE r.class_id = ?
+            ORDER BY r.created_at_ms DESC
+            LIMIT 1
+        `).get(classId);
+        res.json({
+            success: true,
+            request: row ? {
+                id: row.id,
+                catalogCode: row.catalog_code,
+                displayName: row.display_name || row.catalog_code,
+                status: row.status,
+                note: row.note || '',
+                reviewNote: row.review_note || '',
+                createdAtMs: row.created_at_ms,
+                reviewedAtMs: row.reviewed_at_ms || null
+            } : null
+        });
+    });
+
+    app.delete('/api/teacher/class/claim-request', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        const store = getRequestDataStore(req);
+        const classId = store.ensureClassId();
+        const result = db.prepare("UPDATE class_claim_requests SET status = 'cancelled', reviewed_at_ms = ? WHERE class_id = ? AND status = 'pending'")
+            .run(Date.now(), classId);
+        res.json({ success: true, cancelled: result.changes });
+    });
+
+    app.get('/api/admin/claim-requests', authMiddleware, adminMiddleware, (req, res) => {
+        const status = typeof req.query?.status === 'string' ? req.query.status.trim() : 'pending';
+        const rows = db.prepare(`
+            SELECT r.id, r.class_id, r.teacher_id, r.catalog_code, r.status, r.note, r.review_note,
+                   r.created_at_ms, r.reviewed_at_ms,
+                   u.username, u.email, c.title AS class_title,
+                   scc.display_name AS catalog_display_name
+            FROM class_claim_requests r
+            INNER JOIN users u ON u.id = r.teacher_id
+            INNER JOIN classes c ON c.id = r.class_id
+            LEFT JOIN school_class_catalog scc ON scc.catalog_code = r.catalog_code
+            WHERE (? = 'all' OR r.status = ?)
+            ORDER BY r.created_at_ms DESC
+            LIMIT 200
+        `).all(status, status);
+        res.json({
+            success: true,
+            requests: rows.map((row) => ({
+                id: row.id,
+                classId: row.class_id,
+                teacherId: row.teacher_id,
+                username: row.username,
+                email: row.email || '',
+                classTitle: row.class_title,
+                catalogCode: row.catalog_code,
+                catalogDisplayName: row.catalog_display_name || row.catalog_code,
+                status: row.status,
+                note: row.note || '',
+                reviewNote: row.review_note || '',
+                createdAtMs: row.created_at_ms,
+                reviewedAtMs: row.reviewed_at_ms || null
+            }))
+        });
+    });
+
+    app.post('/api/admin/claim-requests/:id/approve', authMiddleware, adminMiddleware, (req, res) => {
+        const requestId = String(req.params.id || '').trim();
+        const nowMs = Date.now();
+        const outcome = db.transaction(() => {
+            const row = db.prepare('SELECT * FROM class_claim_requests WHERE id = ?').get(requestId);
+            if (!row) return { status: 404, error: '认领申请不存在' };
+            if (row.status !== 'pending') return { status: 409, error: '该申请已处理', code: 'CLAIM_REQUEST_NOT_PENDING' };
+            const entry = db.prepare(`
+                SELECT catalog_code, grade_name, display_name FROM school_class_catalog
+                WHERE catalog_code = ? AND active = 1
+            `).get(row.catalog_code);
+            if (!entry) return { status: 404, error: '对应的班级目录已不存在或已停用' };
+            const owner = db.prepare('SELECT id FROM classes WHERE catalog_code = ? AND id != ?').get(row.catalog_code, row.class_id);
+            if (owner) return { status: 409, error: '该班级目录已被其他老师认领', code: 'CATALOG_ALREADY_CLAIMED' };
+            const cls = db.prepare('SELECT catalog_code FROM classes WHERE id = ?').get(row.class_id);
+            if (!cls) return { status: 404, error: '申请对应的班级不存在' };
+            if (cls.catalog_code && cls.catalog_code !== row.catalog_code) {
+                return { status: 409, error: '该教师班级已绑定其他班级目录', code: 'CLASS_ALREADY_BOUND' };
+            }
+            applyCatalogClaim(db, row.class_id, entry, nowMs);
+            // 审批通过同时将该目录授权给申请教师，保持授权口径一致
+            db.prepare('UPDATE school_class_catalog SET assigned_teacher_id = ? WHERE catalog_code = ?')
+                .run(row.teacher_id, row.catalog_code);
+            db.prepare(`
+                UPDATE class_claim_requests
+                SET status = 'approved', reviewed_by = ?, reviewed_at_ms = ?, review_note = ?
+                WHERE id = ?
+            `).run(Number(req.user.id), nowMs, String(req.body?.note || '').trim().slice(0, 200) || null, requestId);
+            return { status: 200, catalogCode: row.catalog_code, classId: row.class_id };
+        })();
+        if (outcome.status !== 200) {
+            return res.status(outcome.status).json({ error: outcome.error, ...(outcome.code ? { code: outcome.code } : {}) });
+        }
+        return res.json({ success: true, catalogCode: outcome.catalogCode, classId: outcome.classId });
+    });
+
+    app.post('/api/admin/claim-requests/:id/reject', authMiddleware, adminMiddleware, (req, res) => {
+        const requestId = String(req.params.id || '').trim();
+        const result = db.prepare(`
+            UPDATE class_claim_requests
+            SET status = 'rejected', reviewed_by = ?, reviewed_at_ms = ?, review_note = ?
+            WHERE id = ? AND status = 'pending'
+        `).run(
+            Number(req.user.id),
+            Date.now(),
+            String(req.body?.note || req.body?.reason || '').trim().slice(0, 200) || null,
+            requestId
+        );
+        if (result.changes === 0) {
+            return res.status(409).json({ error: '申请不存在或已处理', code: 'CLAIM_REQUEST_NOT_PENDING' });
+        }
+        return res.json({ success: true });
+    });
+
     app.get('/api/teacher/catalog', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
         const store = getRequestDataStore(req);
         const targetDb = store.db;
@@ -1000,7 +1228,8 @@ const registerStage1Routes = ({
                     claimedByOther,
                     claimedByMe,
                     authorized,
-                    canClaim: !claimedByOther && (claimedByMe || authorized)
+                    canClaim: !claimedByOther && (claimedByMe || authorized),
+                    canRequest: !claimedByOther && !claimedByMe && !authorized
                 };
             })
         });
@@ -1029,33 +1258,77 @@ const registerStage1Routes = ({
         if (existingOwner) {
             return res.status(409).json({ error: '该班级目录已被其他老师认领' });
         }
-        if (!isTeacherAuthorizedForCatalog(targetDb, req.user.id, entry)) {
+
+        // 认领前必须验证原班级账号（当前登录教师账号）的密码
+        const claimPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+        if (!claimPassword) {
+            return res.status(400).json({
+                error: '认领班级前请输入当前账号的登录密码进行身份验证',
+                code: 'CLAIM_PASSWORD_REQUIRED'
+            });
+        }
+        const claimLimiterKey = `formal:claimpw:${Number(req.user.id)}`;
+        const claimLock = pinRateLimiter.checkLocked(claimLimiterKey);
+        if (claimLock.locked) {
+            return res.status(429).json({
+                error: `密码验证尝试过于频繁，请 ${claimLock.retryAfterSec} 秒后再试`,
+                code: 'CLAIM_PASSWORD_LOCKED',
+                retryAfterSec: claimLock.retryAfterSec
+            });
+        }
+        const claimUserRow = db.prepare("SELECT password_hash FROM users WHERE id = ? AND role = 'user'").get(Number(req.user.id));
+        if (!claimUserRow || !verifyPassword(claimPassword, claimUserRow.password_hash)) {
+            pinRateLimiter.recordFailure(claimLimiterKey);
             return res.status(403).json({
-                error: '您未被授权认领该班级目录，请联系学校管理员指派或通过校园统一认证同步班主任授权',
-                code: 'CATALOG_CLAIM_FORBIDDEN'
+                error: '账号密码验证失败，无法认领班级',
+                code: 'CLAIM_PASSWORD_INVALID'
+            });
+        }
+        pinRateLimiter.clear(claimLimiterKey);
+
+        if (!isTeacherAuthorizedForCatalog(targetDb, req.user.id, entry)) {
+            // 未被预先授权：提交认领申请，交由管理员审核（防止教师随意建班）
+            if (req.testSession) {
+                return res.status(400).json({ error: '测试模式下不能提交班级认领申请，请退出测试模式后重试', code: 'CLAIM_REQUEST_SANDBOX_FORBIDDEN' });
+            }
+            const boundRow = targetDb.prepare('SELECT catalog_code FROM classes WHERE id = ?').get(classId);
+            if (boundRow?.catalog_code && boundRow.catalog_code !== entry.catalog_code) {
+                return res.status(409).json({ error: '您的班级已绑定其他班级目录，如需变更请联系管理员', code: 'CLASS_ALREADY_BOUND' });
+            }
+            const dupOther = db.prepare(`
+                SELECT id FROM class_claim_requests
+                WHERE catalog_code = ? AND status = 'pending' AND class_id != ?
+                LIMIT 1
+            `).get(entry.catalog_code, classId);
+            if (dupOther) {
+                return res.status(409).json({ error: '该班级目录已有其他老师提交了认领申请，请联系管理员', code: 'CLAIM_REQUEST_CONFLICT' });
+            }
+            const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 200) : '';
+            const requestId = `claim_${crypto.randomBytes(8).toString('hex')}`;
+            db.transaction(() => {
+                db.prepare("UPDATE class_claim_requests SET status = 'cancelled', reviewed_at_ms = ? WHERE class_id = ? AND status = 'pending'")
+                    .run(nowMs, classId);
+                db.prepare(`
+                    INSERT INTO class_claim_requests (id, class_id, teacher_id, catalog_code, status, note, created_at_ms)
+                    VALUES (?, ?, ?, ?, 'pending', ?, ?)
+                `).run(requestId, classId, Number(req.user.id), entry.catalog_code, note || null, nowMs);
+            })();
+            return res.status(202).json({
+                success: false,
+                status: 'pending_approval',
+                code: 'CLAIM_PENDING_APPROVAL',
+                requestId,
+                catalogCode: entry.catalog_code,
+                displayName: entry.display_name,
+                message: '认领申请已提交，等待管理员审核通过后生效'
             });
         }
 
-        const cls = targetDb.prepare('SELECT config_json FROM classes WHERE id = ?').get(classId);
-        const cfg = parseJsonSafe(cls?.config_json, {}) || {};
-        const sys = isPlainObject(cfg.systemConfig) ? cfg.systemConfig : {};
-        const nextCfg = {
-            ...cfg,
-            systemConfig: {
-                ...sys,
-                className: entry.display_name
-            }
-        };
-
-        targetDb.transaction(() => {
-            targetDb.prepare(`
-                UPDATE classes
-                SET catalog_code = ?, grade_label = ?, title = ?, config_json = ?
-                WHERE id = ?
-            `).run(entry.catalog_code, entry.grade_name, entry.display_name, JSON.stringify(nextCfg), classId);
-            updateDomainFlag(targetDb, classId, 'hasConfig', true);
-            bumpClassMetaUpdatedAt(targetDb, classId, nowMs);
-        })();
+        applyCatalogClaim(targetDb, classId, entry, nowMs);
+        if (!req.testSession) {
+            db.prepare("UPDATE class_claim_requests SET status = 'superseded', reviewed_at_ms = ? WHERE class_id = ? AND status = 'pending'")
+                .run(nowMs, classId);
+        }
 
         res.json({
             success: true,

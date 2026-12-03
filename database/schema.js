@@ -376,6 +376,24 @@ const V2_SCHEMA_SQL = `
     );
 
     CREATE INDEX IF NOT EXISTS idx_class_whispers_class_created ON class_whispers(class_id, created_at_ms DESC);
+
+    CREATE TABLE IF NOT EXISTS class_claim_requests (
+        id TEXT PRIMARY KEY,
+        class_id TEXT NOT NULL,
+        teacher_id INTEGER NOT NULL,
+        catalog_code TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        note TEXT,
+        review_note TEXT,
+        reviewed_by INTEGER,
+        created_at_ms INTEGER NOT NULL,
+        reviewed_at_ms INTEGER,
+        FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE,
+        FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_class_claim_requests_status ON class_claim_requests(status, created_at_ms DESC);
+    CREATE INDEX IF NOT EXISTS idx_class_claim_requests_class ON class_claim_requests(class_id, status);
 `;
 
 const SCHEMA_SQL = `${LEGACY_SCHEMA_SQL}\n${V2_SCHEMA_SQL}`;
@@ -401,7 +419,8 @@ const V2_TABLES = Object.freeze([
     'kiosk_actor_sessions',
     'student_sessions',
     'sso_consumed_tokens',
-    'class_whispers'
+    'class_whispers',
+    'class_claim_requests'
 ]);
 
 const ensureStage1Columns = (db) => {

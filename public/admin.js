@@ -488,6 +488,70 @@
         await loadCatalogList();
     };
 
+    const loadClaimRequests = async () => {
+        const res = await fetchWithAuth('/api/admin/claim-requests?status=pending');
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        const tbody = document.getElementById('claimRequestList');
+        if (!tbody) return;
+        tbody.textContent = '';
+        const rows = Array.isArray(data?.requests) ? data.requests : [];
+        if (rows.length === 0) {
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 4;
+            td.className = 'px-3 py-4 text-center text-gray-400';
+            td.textContent = '暂无待审核的认领申请';
+            tr.appendChild(td);
+            tbody.appendChild(tr);
+            return;
+        }
+        rows.forEach((item) => {
+            const tr = document.createElement('tr');
+            tr.appendChild(createCell(item.username, 'px-3 py-2 text-gray-800 font-medium'));
+            tr.appendChild(createCell(`${item.catalogDisplayName}（${item.catalogCode}）`, 'px-3 py-2 text-gray-700'));
+            tr.appendChild(createCell(item.note || '-', 'px-3 py-2 text-gray-500'));
+            const actionTd = document.createElement('td');
+            actionTd.className = 'px-3 py-2 text-right space-x-2';
+            const approveBtn = document.createElement('button');
+            approveBtn.type = 'button';
+            approveBtn.className = 'text-green-700 hover:text-green-900';
+            approveBtn.textContent = '通过';
+            approveBtn.addEventListener('click', () => { void reviewClaimRequest(item, 'approve'); });
+            const rejectBtn = document.createElement('button');
+            rejectBtn.type = 'button';
+            rejectBtn.className = 'text-red-600 hover:text-red-800';
+            rejectBtn.textContent = '拒绝';
+            rejectBtn.addEventListener('click', () => { void reviewClaimRequest(item, 'reject'); });
+            actionTd.appendChild(approveBtn);
+            actionTd.appendChild(rejectBtn);
+            tr.appendChild(actionTd);
+            tbody.appendChild(tr);
+        });
+    };
+
+    const reviewClaimRequest = async (item, action) => {
+        let note = '';
+        if (action === 'reject') {
+            const input = prompt(`拒绝「${item.username}」认领 ${item.catalogDisplayName} 的申请，请填写原因（可留空）：`, '');
+            if (input === null) return;
+            note = input;
+        } else if (!confirm(`确认通过「${item.username}」认领 ${item.catalogDisplayName}？通过后该班级目录将绑定到该教师的现有班级。`)) {
+            return;
+        }
+        const res = await fetchWithAuth(`/api/admin/claim-requests/${encodeURIComponent(item.id)}/${action}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ note })
+        });
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        if (!res.ok || !data?.success) {
+            alert((data && data.error) || '处理申请失败');
+        }
+        await Promise.all([loadClaimRequests(), loadCatalogList()]);
+    };
+
     const saveDeploymentBtn = document.getElementById('saveDeploymentBtn');
     if (saveDeploymentBtn) {
         saveDeploymentBtn.addEventListener('click', () => { void saveDeploymentSettings(); });
@@ -522,7 +586,7 @@
                 badge.classList.remove('hidden');
             }
 
-            await Promise.all([loadStats(), loadUsers(), loadDeploymentSettings(), loadCatalogList()]);
+            await Promise.all([loadStats(), loadUsers(), loadDeploymentSettings(), loadCatalogList(), loadClaimRequests()]);
         } catch (error) {
             console.error('初始化管理员后台失败:', error);
             alert(error.message || '无法验证登录状态，请刷新重试');

@@ -393,10 +393,10 @@ test('Stage 1 three-end architecture end-to-end verification', async (t) => {
         const deniedClaimRes = await requestApi(baseUrl, '/api/teacher/class/claim', {
             method: 'POST',
             headers: { Cookie: teacherCookieHeader },
-            body: { catalogCode: '2026-0103' }
+            body: { catalogCode: '2026-0103', password: 'TeacherPass123' }
         });
-        assert.equal(deniedClaimRes.status, 403);
-        assert.equal(deniedClaimRes.body.code, 'CATALOG_CLAIM_FORBIDDEN');
+        assert.equal(deniedClaimRes.status, 202);
+        assert.equal(deniedClaimRes.body.code, 'CLAIM_PENDING_APPROVAL');
 
         // Before teacher claims catalogCode, SSO reports CLASS_NOT_CLAIMED
         const nowSec = Math.floor(Date.now() / 1000);
@@ -426,7 +426,7 @@ test('Stage 1 three-end architecture end-to-end verification', async (t) => {
         const claimRes = await requestApi(baseUrl, '/api/teacher/class/claim', {
             method: 'POST',
             headers: { Cookie: teacherCookieHeader },
-            body: { catalogCode: '2026-0103' }
+            body: { catalogCode: '2026-0103', password: 'TeacherPass123' }
         });
         assert.equal(claimRes.status, 200);
         assert.equal(claimRes.body.catalogCode, '2026-0103');
@@ -3170,10 +3170,10 @@ test('Stage 1 three-end architecture end-to-end verification', async (t) => {
         const unauthClaim = await requestApi(baseUrl, '/api/teacher/class/claim', {
             method: 'POST',
             headers: { Cookie: t2Cookie },
-            body: { catalogCode: '2026-0199' }
+            body: { catalogCode: '2026-0199', password: 'TeacherPass123' }
         });
-        assert.equal(unauthClaim.status, 403);
-        assert.equal(unauthClaim.body.code, 'CATALOG_CLAIM_FORBIDDEN');
+        assert.equal(unauthClaim.status, 202);
+        assert.equal(unauthClaim.body.code, 'CLAIM_PENDING_APPROVAL');
 
         // Teacher SSO with catalogCodes grants homeroom_catalog role in school_staff_roles
         const t2Sso = await requestApi(baseUrl, '/api/auth/sso/teacher', {
@@ -3197,7 +3197,7 @@ test('Stage 1 three-end architecture end-to-end verification', async (t) => {
         const authClaimOk = await requestApi(baseUrl, '/api/teacher/class/claim', {
             method: 'POST',
             headers: { Cookie: t2Cookie },
-            body: { catalogCode: '2026-0199' }
+            body: { catalogCode: '2026-0199', password: 'TeacherPass123' }
         });
         assert.equal(authClaimOk.status, 200);
         assert.equal(authClaimOk.body.catalogCode, '2026-0199');
