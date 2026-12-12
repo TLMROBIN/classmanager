@@ -394,6 +394,46 @@ const V2_SCHEMA_SQL = `
 
     CREATE INDEX IF NOT EXISTS idx_class_claim_requests_status ON class_claim_requests(status, created_at_ms DESC);
     CREATE INDEX IF NOT EXISTS idx_class_claim_requests_class ON class_claim_requests(class_id, status);
+
+    CREATE TABLE IF NOT EXISTS agent_tokens (
+        id TEXT PRIMARY KEY,
+        class_id TEXT NOT NULL,
+        owner_teacher_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        token_type TEXT NOT NULL DEFAULT 'operator',
+        token_prefix TEXT NOT NULL DEFAULT '',
+        token_hash TEXT UNIQUE NOT NULL,
+        scopes_json TEXT NOT NULL DEFAULT '[]',
+        max_delta REAL NOT NULL DEFAULT 50,
+        expires_at_ms INTEGER,
+        last_used_at_ms INTEGER,
+        revoked_at_ms INTEGER,
+        created_at_ms INTEGER NOT NULL,
+        FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE,
+        FOREIGN KEY (owner_teacher_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_agent_tokens_class ON agent_tokens(class_id, revoked_at_ms);
+    CREATE INDEX IF NOT EXISTS idx_agent_tokens_hash ON agent_tokens(token_hash);
+
+    CREATE TABLE IF NOT EXISTS plugin_sandbox_drafts (
+        id TEXT PRIMARY KEY,
+        class_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        package_id TEXT NOT NULL,
+        version TEXT NOT NULL DEFAULT '1.0.0',
+        payload_json TEXT NOT NULL,
+        validation_json TEXT NOT NULL DEFAULT '{}',
+        source TEXT NOT NULL DEFAULT 'manual_paste',
+        created_by_label TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'draft',
+        created_at_ms INTEGER NOT NULL,
+        promoted_at_ms INTEGER,
+        FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_plugin_sandbox_drafts_class ON plugin_sandbox_drafts(class_id, status, created_at_ms DESC);
 `;
 
 const SCHEMA_SQL = `${LEGACY_SCHEMA_SQL}\n${V2_SCHEMA_SQL}`;
@@ -420,7 +460,9 @@ const V2_TABLES = Object.freeze([
     'student_sessions',
     'sso_consumed_tokens',
     'class_whispers',
-    'class_claim_requests'
+    'class_claim_requests',
+    'agent_tokens',
+    'plugin_sandbox_drafts'
 ]);
 
 const ensureStage1Columns = (db) => {

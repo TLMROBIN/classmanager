@@ -27,6 +27,48 @@ const parseJsonSafe = (raw, fallback = null) => {
     }
 };
 
+const syncCustomRegisterEntriesByLedgerIds = (db, classId, ledgerIds, nextStatus, nowMs) => {
+    const idSet = new Set((Array.isArray(ledgerIds) ? ledgerIds : []).map((id) => String(id || '').trim()).filter(Boolean));
+    if (idSet.size === 0) return [];
+
+    const row = readPluginStorageRow(db, classId, 'official.custom-register', 'entries');
+    const entries = parseJsonSafe(row?.storage_value, null);
+    if (!Array.isArray(entries) || entries.length === 0) return [];
+
+    const defsRow = readPluginStorageRow(db, classId, 'official.custom-register', 'definitions');
+    const defs = parseJsonSafe(defsRow?.storage_value, []);
+    const emitsByKey = new Map(
+        (Array.isArray(defs) ? defs : [])
+            .filter((d) => d && d.key && typeof d.emits === 'string' && d.emits.trim())
+            .map((d) => [d.key, d.emits.trim()])
+    );
+
+    let changed = false;
+    const newlyAppliedEntries = [];
+    const nextEntries = entries.map((entry) => {
+        if (!entry || !entry.ledgerId || !idSet.has(String(entry.ledgerId))) {
+            return entry;
+        }
+        changed = true;
+        const updated = { ...entry, status: nextStatus };
+        if (nextStatus === 'applied') updated.approvedAtMs = nowMs;
+        if (nextStatus === 'rejected') updated.rejectedAtMs = nowMs;
+        if (nextStatus === 'reverted') updated.revertedAtMs = nowMs;
+        if (nextStatus === 'applied' && entry.status !== 'applied') {
+            newlyAppliedEntries.push({
+                entry: updated,
+                emits: (typeof entry.emits === 'string' && entry.emits.trim()) ? entry.emits.trim() : (emitsByKey.get(entry.key) || '')
+            });
+        }
+        return updated;
+    });
+
+    if (changed) {
+        upsertPluginStorageValue(db, classId, 'official.custom-register', 'entries', nextEntries);
+    }
+    return newlyAppliedEntries;
+};
+
 const restoreTypedValue = (rawStr, typeHint) => {
     if (typeHint === 'undefined') return undefined;
     if (typeHint === 'null' || rawStr == null) return null;
@@ -748,6 +790,7 @@ const approvePendingLedgerEntries = ({
 
     const approved = [];
     const eventsToEmit = [];
+    let approvedCustomRegisterEvents = [];
 
     const txResult = db.transaction(() => {
         const placeholders = ids.map(() => '?').join(', ');
@@ -840,6 +883,14 @@ const approvePendingLedgerEntries = ({
             updateEnrollmentStmt.run(state.zizai, state.penalty, state.balance, JSON.stringify(state.profile), eid);
         }
 
+        approvedCustomRegisterEvents = syncCustomRegisterEntriesByLedgerIds(
+            db,
+            classId,
+            approved.map((a) => a.id),
+            'applied',
+            nowMs
+        );
+
         updateDomainFlag(db, classId, 'hasHistory', true);
         updateDomainFlag(db, classId, 'hasStudents', true);
         bumpClassMetaUpdatedAt(db, classId, nowMs);
@@ -871,6 +922,28 @@ const approvePendingLedgerEntries = ({
                     subCategory: ev.subCategory,
                     reason: ev.reason,
                     sourcePluginId: 'core'
+                }
+            });
+        });
+    }
+
+    if (eventBus && approvedCustomRegisterEvents.length > 0) {
+        approvedCustomRegisterEvents.forEach(({ entry, emits }) => {
+            if (!emits) return;
+            eventBus.emit({
+                classId,
+                eventName: emits,
+                sourcePluginId: 'official.custom-register',
+                testSessionId,
+                timestamp: nowMs,
+                payload: {
+                    enrollmentId: entry.enrollmentId,
+                    studentName: entry.studentName,
+                    registerKey: entry.key,
+                    option: entry.option,
+                    note: entry.note || '',
+                    timestamp: nowMs,
+                    period: entry.period || 'long_term'
                 }
             });
         });
@@ -917,6 +990,9 @@ const rejectPendingLedgerEntries = ({
             const res = updateStmt.run(JSON.stringify(meta), row.id, classId);
             if (res.changes > 0) rejectedIds.push(row.id);
         });
+        if (rejectedIds.length > 0) {
+            syncCustomRegisterEntriesByLedgerIds(db, classId, rejectedIds, 'rejected', nowMs);
+        }
     })();
 
     return { ok: true, rejectedIds };
@@ -1244,6 +1320,16 @@ const revertLedgerEntries = ({
             state.profile.hasLastPenaltyAt = true;
             state.profile.lastPenaltyAt = latestPenalty ? Number(latestPenalty.event_ts_ms) || 0 : 0;
             updateEnrollmentStmt.run(state.zizai, state.penalty, state.balance, JSON.stringify(state.profile), eid);
+        }
+
+        if (revertedEntries.length > 0) {
+            syncCustomRegisterEntriesByLedgerIds(
+                db,
+                classId,
+                revertedEntries.map((item) => item.revertedId),
+                'reverted',
+                nowMs
+            );
         }
 
         updateDomainFlag(db, classId, 'hasHistory', true);

@@ -115,6 +115,12 @@
         const [officerLogs, setOfficerLogs] = useState([]);
         const [officerFeedback, setOfficerFeedback] = useState(null);
         const [officerBusy, setOfficerBusy] = useState(false);
+        const [officerCustomRegisters, setOfficerCustomRegisters] = useState([]);
+        const [officerCustomKey, setOfficerCustomKey] = useState('');
+        const [officerCustomOption, setOfficerCustomOption] = useState('');
+        const [officerCustomNote, setOfficerCustomNote] = useState('');
+        const [officerCustomSelectedIds, setOfficerCustomSelectedIds] = useState([]);
+        const [officerCustomBusy, setOfficerCustomBusy] = useState(false);
 
         const lastActivityRef = useRef(Date.now());
         const sessionEpochRef = useRef(0);
@@ -151,6 +157,12 @@
             setOfficerLogs([]);
             setOfficerFeedback(null);
             setOfficerBusy(false);
+            setOfficerCustomRegisters([]);
+            setOfficerCustomKey('');
+            setOfficerCustomOption('');
+            setOfficerCustomNote('');
+            setOfficerCustomSelectedIds([]);
+            setOfficerCustomBusy(false);
         }, []);
 
         const resetPrivateWorkspaceState = useCallback(() => {
@@ -340,9 +352,30 @@
                 }
                 if (pRes.ok) setPetData({ enabled: Boolean(pRes.data?.enabled), pet: pRes.data?.pet || null });
             } else if (tab === 'officer') {
-                const res = await apiJson('/api/student/officer/my-logs', { signal: controller.signal });
-                if (handleSessionFailure(res)) return;
+                const [res, customRes] = await Promise.all([
+                    apiJson('/api/student/officer/my-logs', { signal: controller.signal }),
+                    apiJson('/api/student/officer/custom-registers', { signal: controller.signal })
+                ]);
+                if (handleSessionFailure(res) || handleSessionFailure(customRes)) return;
                 if (res.ok) setOfficerLogs(res.data?.entries || []);
+                if (customRes.ok) {
+                    const regs = Array.isArray(customRes.data?.registers) ? customRes.data.registers : [];
+                    setOfficerCustomRegisters(regs);
+                    if (regs.length > 0) {
+                        setOfficerCustomKey((prevKey) => {
+                            const matched = regs.find((r) => r.key === prevKey) || regs[0];
+                            setOfficerCustomOption((prevOpt) => (
+                                (matched.options || []).includes(prevOpt) ? prevOpt : (matched.options?.[0] || '')
+                            ));
+                            return matched.key;
+                        });
+                    } else {
+                        setOfficerCustomKey('');
+                        setOfficerCustomOption('');
+                    }
+                } else {
+                    setOfficerCustomRegisters([]);
+                }
             }
         }, [me, loadLoginClasses, resetPrivateWorkspaceState]);
 
@@ -572,6 +605,51 @@
                 }
             } finally {
                 if (epoch === sessionEpochRef.current) setOfficerBusy(false);
+            }
+        };
+
+        const activeCustomRegister = useMemo(() => (
+            officerCustomRegisters.find((r) => r.key === officerCustomKey) || officerCustomRegisters[0] || null
+        ), [officerCustomRegisters, officerCustomKey]);
+
+        const handleOfficerCustomRegisterSubmit = async (e) => {
+            e.preventDefault();
+            if (!activeCustomRegister || !officerCustomOption || officerCustomSelectedIds.length === 0) return;
+            const epoch = sessionEpochRef.current;
+            setOfficerCustomBusy(true);
+            setOfficerFeedback(null);
+            try {
+                const res = await apiJson(`/api/student/officer/custom-registers/${encodeURIComponent(activeCustomRegister.key)}/record`, {
+                    method: 'POST',
+                    headers: { 'Idempotency-Key': createIdempotencyKey('st_cr') },
+                    body: {
+                        enrollmentIds: officerCustomSelectedIds,
+                        option: officerCustomOption,
+                        note: officerCustomNote.trim() || undefined
+                    }
+                });
+                if (epoch !== sessionEpochRef.current) return;
+                if (res.status === 401) {
+                    resetPrivateWorkspaceState();
+                    setMe(null);
+                    loadLoginClasses();
+                    return;
+                }
+                if (!res.ok) {
+                    setOfficerFeedback({ ok: false, text: res.data?.error || '自定义登记提交失败' });
+                } else {
+                    setOfficerFeedback({
+                        ok: true,
+                        text: res.data.queuedForApproval
+                            ? `已提交 ${officerCustomSelectedIds.length} 条「${activeCustomRegister.label}」至教师待审池`
+                            : `已完成 ${officerCustomSelectedIds.length} 人「${activeCustomRegister.label} · ${officerCustomOption}」登记（平板登记）`
+                    });
+                    setOfficerCustomSelectedIds([]);
+                    setOfficerCustomNote('');
+                    await Promise.all([loadStudentMe(), loadTabData('officer')]);
+                }
+            } finally {
+                if (epoch === sessionEpochRef.current) setOfficerCustomBusy(false);
             }
         };
 
@@ -1092,6 +1170,62 @@
                             disabled: officerBusy || officerSelectedIds.length === 0 || !officerReason.trim(),
                             className: 'w-full min-h-[48px] rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white font-semibold'
                         }, officerBusy ? '提交中...' : activeRole.approvalRequired ? '提交至教师待审池' : '确认登记（平板登记）')
+                    ),
+                    officerCustomRegisters.length > 0 && activeCustomRegister && h('form', {
+                        onSubmit: handleOfficerCustomRegisterSubmit,
+                        className: 'pt-4 border-t border-gray-100 space-y-3'
+                    },
+                        h('div', { className: 'flex flex-wrap items-center justify-between gap-2' },
+                            h('h3', { className: 'text-sm font-bold text-indigo-800' }, '自定义登记快捷工作台（授权投射）'),
+                            h('span', { className: 'text-xs text-gray-500' }, `已选 ${officerCustomSelectedIds.length} 人`)
+                        ),
+                        h('div', { className: 'grid grid-cols-1 sm:grid-cols-3 gap-2.5' },
+                            h('select', {
+                                value: activeCustomRegister.key,
+                                onChange: (e) => {
+                                    const nextKey = e.target.value;
+                                    setOfficerCustomKey(nextKey);
+                                    const nextDef = officerCustomRegisters.find((r) => r.key === nextKey);
+                                    setOfficerCustomOption(nextDef?.options?.[0] || '');
+                                },
+                                className: 'min-h-[44px] border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white'
+                            }, officerCustomRegisters.map((reg) => h('option', { key: reg.key, value: reg.key }, `${reg.label} (${reg.recorder?.officerRole || '班委'})`))),
+                            h('select', {
+                                value: officerCustomOption,
+                                onChange: (e) => setOfficerCustomOption(e.target.value),
+                                className: 'min-h-[44px] border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white'
+                            }, (activeCustomRegister.options || []).map((opt) => h('option', { key: opt, value: opt }, opt))),
+                            h('input', {
+                                type: 'text',
+                                value: officerCustomNote,
+                                onChange: (e) => setOfficerCustomNote(e.target.value),
+                                placeholder: '备注（可选）',
+                                maxLength: 100,
+                                className: 'min-h-[44px] border border-gray-300 rounded-lg px-3 py-2 text-sm'
+                            })
+                        ),
+                        h('div', { className: 'grid grid-cols-3 sm:grid-cols-6 gap-2 max-h-40 overflow-y-auto' },
+                            (me.roster || [])
+                                .filter((s) => !officerSearch.trim() || s.name.includes(officerSearch.trim()))
+                                .map((s) => {
+                                    const selected = officerCustomSelectedIds.includes(s.enrollmentId);
+                                    return h('button', {
+                                        key: s.enrollmentId,
+                                        type: 'button',
+                                        onClick: () => setOfficerCustomSelectedIds((prev) => (
+                                            prev.includes(s.enrollmentId)
+                                                ? prev.filter((id) => id !== s.enrollmentId)
+                                                : [...prev, s.enrollmentId]
+                                        )),
+                                        className: `min-h-[42px] rounded-lg border px-2.5 py-1.5 text-sm font-medium ${selected ? 'bg-indigo-600 border-indigo-600 text-white' : 'bg-white border-gray-200 text-gray-800'}`
+                                    }, s.name);
+                                })
+                        ),
+                        h('button', {
+                            type: 'submit',
+                            disabled: officerCustomBusy || officerCustomSelectedIds.length === 0 || !officerCustomOption,
+                            className: 'w-full min-h-[44px] rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-300 text-white font-semibold text-sm'
+                        }, officerCustomBusy ? '提交中...' : `提交「${activeCustomRegister.label}」登记（平板登记）`)
                     ),
                     h('div', { className: 'pt-3 border-t border-gray-100 space-y-2' },
                         h('h3', { className: 'text-sm font-bold text-gray-700' }, '我提交的登记记录'),

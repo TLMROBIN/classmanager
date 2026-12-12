@@ -25,7 +25,10 @@
             { id: 'collab', label: '多师协作与升转班' },
             { id: 'taxonomy', label: '口径与综评映射' },
             { id: 'growth', label: '学生成长档案' },
-            { id: 'school', label: '校级只读看板' }
+            { id: 'school', label: '校级只读看板' },
+            { id: 'custom_register', label: '自定义登记与规则' },
+            { id: 'ai_studio', label: 'AI 定制与草稿' },
+            { id: 'agent_tokens', label: 'Agent 令牌与审计' }
         ];
 
         const SLIDE_LABELS = {
@@ -717,6 +720,22 @@
                     testSessionId
                 });
             }, [apiRequest, showToast, refreshParentClassData]);
+
+            const Stage3Panels = React.useMemo(() => {
+                if (typeof window.createStage3TeacherPanels !== 'function') return null;
+                return window.createStage3TeacherPanels({
+                    h,
+                    useState,
+                    useEffect,
+                    useCallback,
+                    apiRequest,
+                    buildHeaders,
+                    showToast,
+                    refreshParentClassData,
+                    testMode,
+                    testSessionId
+                });
+            }, [apiRequest, showToast, refreshParentClassData, testMode, testSessionId]);
 
             return h("div", { className: "space-y-6" },
                 // 顶部概览与子标签导航
@@ -1723,7 +1742,9 @@
                     )
                 ),
 
-                Stage2Panels && h(Stage2Panels, { subTab, testMode, testSessionId })
+                Stage2Panels && h(Stage2Panels, { subTab, testMode, testSessionId }),
+
+                Stage3Panels && h(Stage3Panels, { subTab, testMode, testSessionId })
             );
         };
     };

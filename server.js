@@ -29,6 +29,10 @@ const { createTestSandboxManager } = require('./kernel/sandbox-manager');
 const { findUnmigratedLegacyUsers } = require('./kernel/migrate-v1-to-v2');
 const { registerStage1HtmlRoutes, registerStage1Routes } = require('./kernel/stage1-routes');
 const { registerStage2Routes } = require('./kernel/stage2-routes');
+const { attachRulesEngineToEventBus } = require('./kernel/stage3-rules-engine');
+const { checkAllClassesPluginsCompatibility, KERNEL_VERSION } = require('./kernel/stage3-plugin-engine');
+const { createAgentOrTeacherMiddleware } = require('./kernel/stage3-agent-tokens');
+const { registerStage3Routes } = require('./kernel/stage3-routes');
 const {
     OWNER_FULL_PERMISSIONS,
     getRequestedClassIdFromRequest,
@@ -65,6 +69,16 @@ if (unmigratedLegacyUsers.length > 0) {
 const eventBus = createEventBus();
 const sseHub = createSseHub({ eventBus });
 const testSandboxManager = createTestSandboxManager({ mainDb: db, mainDbPath: dbPath });
+
+checkAllClassesPluginsCompatibility(db, KERNEL_VERSION);
+attachRulesEngineToEventBus({
+    eventBus,
+    getDbForScope: (scope) => {
+        const sid = scope && typeof scope === 'object' ? scope.testSessionId : scope;
+        return sid ? testSandboxManager.getSessionDb(sid) : db;
+    },
+    sseHub
+});
 const authAdapter = createAuthAdapter({
     db,
     hashPassword,
@@ -2970,8 +2984,24 @@ app.post('/api/data', deviceFirewallForStudentPrivacy, authMiddleware, userMiddl
 
 // ==================== Agent API ====================
 
-// 查询学生的受限视图。积分写入仍需单独通过维护令牌授权。
-app.get('/api/agent/students', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+const createStage3AgentAuth = (requiredScope) => createAgentOrTeacherMiddleware({
+    db,
+    testSandboxManager,
+    authMiddleware,
+    userMiddleware,
+    resolveTestSessionMiddleware,
+    getRequestNow,
+    requiredScope,
+    createV2CompatStore,
+    eventBus
+});
+
+const agentStudentsReadAuth = createStage3AgentAuth('students:read');
+const agentPointsAdjustAuth = createStage3AgentAuth('points:adjust');
+const agentPointsSetAuth = createStage3AgentAuth('points:set');
+
+// 查询学生的受限视图。积分写入仍需单独通过维护令牌或 Agent 受限令牌授权。
+app.get('/api/agent/students', deviceFirewallForStudentPrivacy, agentStudentsReadAuth, (req, res) => {
     const store = getRequestDataStore(req);
     const rawQuery = req.query?.q == null ? '' : String(req.query.q);
     const query = normalizeAgentText(rawQuery, 128);
@@ -3037,14 +3067,16 @@ app.get('/api/agent/students', authMiddleware, userMiddleware, resolveTestSessio
 });
 
 // 以原子方式为单名学生增加或扣除积分。该接口不接受整域数据，避免 Agent 误覆盖其他班级数据。
-app.post('/api/agent/points/adjust', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+app.post('/api/agent/points/adjust', deviceFirewallForStudentPrivacy, agentPointsAdjustAuth, (req, res) => {
     const store = getRequestDataStore(req);
-    if (!requireClassPermission(req, res, 'pointsWrite')) return;
-    if (!hasMaintenanceAccess(req)) {
-        return res.status(403).json({
-            error: '当前操作需要维护密码验证',
-            code: 'MAINTENANCE_AUTH_REQUIRED'
-        });
+    if (!req.agentToken) {
+        if (!requireClassPermission(req, res, 'pointsWrite')) return;
+        if (!hasMaintenanceAccess(req)) {
+            return res.status(403).json({
+                error: '当前操作需要维护密码验证',
+                code: 'MAINTENANCE_AUTH_REQUIRED'
+            });
+        }
     }
 
     const payload = isPlainObject(req.body) ? req.body : {};
@@ -3066,6 +3098,13 @@ app.post('/api/agent/points/adjust', authMiddleware, userMiddleware, resolveTest
         return res.status(400).json({
             error: 'delta 必须是非零数字',
             code: 'INVALID_POINT_DELTA'
+        });
+    }
+    if (req.agentToken && (Math.abs(delta) - req.agentToken.maxDelta > 1e-9)) {
+        return res.status(403).json({
+            error: `单次积分变更绝对值（${Math.abs(delta)}）超出当前 Agent 令牌上限（±${req.agentToken.maxDelta}）`,
+            code: 'AGENT_MAX_DELTA_EXCEEDED',
+            maxDelta: req.agentToken.maxDelta
         });
     }
     if (Math.abs(delta) > MAX_AGENT_POINT_DELTA) {
@@ -3206,11 +3245,17 @@ app.post('/api/agent/points/adjust', authMiddleware, userMiddleware, resolveTest
 
             store.upsertDataKey('students', JSON.stringify(pointResult.students));
             store.upsertDataKey('history', JSON.stringify(pointResult.history), {
-                operatorContext: {
-                    operatorType: 'agent',
-                    operatorId: `agent:${req.user.id}`,
-                    operatorLabel: 'Agent API'
-                }
+                operatorContext: req.agentToken
+                    ? {
+                        operatorType: 'agent',
+                        operatorId: String(req.agentToken.id),
+                        operatorLabel: req.agentToken.operatorLabel || `AI助手-${req.agentToken.name}`
+                    }
+                    : {
+                        operatorType: 'agent',
+                        operatorId: `agent:${req.user.id}`,
+                        operatorLabel: 'Agent API'
+                    }
             });
             store.upsertDataKey('__meta', JSON.stringify(nextMeta));
 
@@ -3234,10 +3279,12 @@ app.post('/api/agent/points/adjust', authMiddleware, userMiddleware, resolveTest
 });
 
 // 直接校正指定分值，各字段独立设置，不执行加扣分联动。
-app.post('/api/agent/points/set', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
-    if (!requireClassPermission(req, res, 'pointsWrite')) return;
-    if (!hasMaintenanceAccess(req)) {
-        return res.status(403).json({ error: '当前操作需要维护密码验证', code: 'MAINTENANCE_AUTH_REQUIRED' });
+app.post('/api/agent/points/set', deviceFirewallForStudentPrivacy, agentPointsSetAuth, (req, res) => {
+    if (!req.agentToken) {
+        if (!requireClassPermission(req, res, 'pointsWrite')) return;
+        if (!hasMaintenanceAccess(req)) {
+            return res.status(403).json({ error: '当前操作需要维护密码验证', code: 'MAINTENANCE_AUTH_REQUIRED' });
+        }
     }
     const payload = isPlainObject(req.body) ? req.body : {};
     const keyResult = getAgentIdempotencyKey(req, payload);
@@ -3289,6 +3336,23 @@ app.post('/api/agent/points/set', authMiddleware, userMiddleware, resolveTestSes
             const resolved = resolveAgentStudent(students, payload);
             if (resolved.error) return resolved;
             const before = buildAgentStudentView(resolved.student);
+            if (req.agentToken) {
+                for (const [field, nextVal] of Object.entries(pointValues)) {
+                    const prevVal = Number(before[field]) || 0;
+                    const diff = Math.abs(Number(nextVal) - prevVal);
+                    if (diff - req.agentToken.maxDelta > 1e-9) {
+                        return {
+                            error: {
+                                status: 403,
+                                code: 'AGENT_MAX_DELTA_EXCEEDED',
+                                error: `${field} 单项变动幅度（${diff}）超出当前 Agent 令牌上限（±${req.agentToken.maxDelta}）`,
+                                message: `${field} 单项变动幅度（${diff}）超出当前 Agent 令牌上限（±${req.agentToken.maxDelta}）`,
+                                maxDelta: req.agentToken.maxDelta
+                            }
+                        };
+                    }
+                }
+            }
             const student = { ...resolved.student, ...pointValues };
             if (Object.hasOwn(pointValues, 'penalty')) {
                 student.lastPenaltyAt = pointValues.penalty > 0 ? now.getTime() : 0;
@@ -3305,11 +3369,17 @@ app.post('/api/agent/points/set', authMiddleware, userMiddleware, resolveTestSes
             const nextMeta = buildNextStoredMeta(meta, now);
             store.upsertDataKey('students', JSON.stringify(students.map(s => s === resolved.student ? student : s)));
             store.upsertDataKey('history', JSON.stringify([record, ...history]), {
-                operatorContext: {
-                    operatorType: 'agent',
-                    operatorId: `agent:${req.user.id}`,
-                    operatorLabel: 'Agent API'
-                }
+                operatorContext: req.agentToken
+                    ? {
+                        operatorType: 'agent',
+                        operatorId: String(req.agentToken.id),
+                        operatorLabel: req.agentToken.operatorLabel || `AI助手-${req.agentToken.name}`
+                    }
+                    : {
+                        operatorType: 'agent',
+                        operatorId: `agent:${req.user.id}`,
+                        operatorLabel: 'Agent API'
+                    }
             });
             store.upsertDataKey('__meta', JSON.stringify(nextMeta));
             return { record, student, updatedAt: nextMeta.updatedAt };
@@ -3583,6 +3653,23 @@ registerStage2Routes({
     resolveTestSessionMiddleware,
     getRequestDataStore,
     getRequestNow,
+    studentTerminalAuth: stage1Api
+});
+
+// ==================== V2 Stage 3 定制阶梯与 Agent API 2.0 ====================
+registerStage3Routes({
+    app,
+    db,
+    eventBus,
+    sseHub,
+    testSandboxManager,
+    authMiddleware,
+    userMiddleware,
+    resolveTestSessionMiddleware,
+    getRequestDataStore,
+    getRequestNow,
+    hasMaintenanceAccess,
+    createV2CompatStore,
     studentTerminalAuth: stage1Api
 });
 

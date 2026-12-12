@@ -216,12 +216,12 @@ test('Stage 1 three-end architecture end-to-end verification', async (t) => {
         const health = await requestApi(baseUrl, '/api/health');
         assert.equal(health.status, 200);
         assert.equal(health.body.checks.database.schemaVersion, SCHEMA_VERSION);
-        assert.equal(SCHEMA_VERSION, '2.0-stage1');
+        assert.match(SCHEMA_VERSION, /^2\.0-stage\d+$/);
 
         const providers = await requestApi(baseUrl, '/api/auth/providers');
         assert.equal(providers.status, 200);
         assert.equal(providers.body.runtime.version, APP_VERSION);
-        assert.equal(APP_VERSION, 'v2.0-stage1');
+        assert.equal(APP_VERSION, `v${SCHEMA_VERSION}`);
 
         for (const htmlRoute of ['/kiosk', '/student', '/teacher', '/login.html', '/admin.html']) {
             const page = await requestApi(baseUrl, htmlRoute);

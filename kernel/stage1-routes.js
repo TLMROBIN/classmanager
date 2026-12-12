@@ -45,6 +45,7 @@ const {
     performPetAction
 } = require('./student-actions');
 const { requireClassPermission } = require('./stage2-collab');
+const { buildKioskCustomRegisterCards } = require('./stage3-custom-register');
 
 const VALID_TERMINAL_MODES = new Set(['kiosk_only', 'tablet_first', 'hybrid']);
 const VALID_TABLET_SESSION_MODES = new Set(['personal', 'shared_5m']);
@@ -2157,6 +2158,7 @@ const registerStage1Routes = ({
             allowKioskSelfService: req.kioskClass.allowKioskSelfService,
             allowKioskCheckin: sys.allowKioskCheckin !== false
         });
+        const customRegisterCards = buildKioskCustomRegisterCards(targetDb, classId, nowDate.getTime());
 
         res.json({
             success: true,
@@ -2211,6 +2213,7 @@ const registerStage1Routes = ({
                 quoteOfToday: getTodayQuote(quotes.length ? quotes : sys.quotes, nowDate)
             },
             runtime: getServerRuntimeInfo(),
+            customRegisterCards,
             nowMs: nowDate.getTime()
         });
     });
@@ -3252,6 +3255,9 @@ const registerStage1Routes = ({
         resolveOptionalSandboxForTerminal,
         studentAuthMiddleware,
         requirePinChangedMiddleware,
+        kioskDeviceMiddleware,
+        requireKioskActorMiddleware,
+        loadRolesForEnrollment,
         getTargetDb,
         getRequestNowMs
     };

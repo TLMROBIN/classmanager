@@ -132,6 +132,30 @@ const OFFICIAL_PLUGINS = Object.freeze([
         emits: [],
         subscribes: [],
         defaultEnabled: () => true
+    },
+    {
+        pluginId: 'official.custom-register',
+        name: '通用自定义登记',
+        version: '2.0.0',
+        category: 'operations',
+        kernelCompat: 'cm-plugin/v1',
+        requires: [],
+        permissions: ['roster:read', 'ledger:write', 'storage:readwrite', 'events:emit', 'student:officer-action'],
+        emits: [],
+        subscribes: [],
+        defaultEnabled: () => true
+    },
+    {
+        pluginId: 'official.rules',
+        name: '积分规则模板引擎',
+        version: '2.0.0',
+        category: 'points',
+        kernelCompat: 'cm-plugin/v1',
+        requires: [],
+        permissions: ['roster:read', 'ledger:read', 'ledger:write', 'storage:readwrite', 'events:emit', 'events:subscribe'],
+        emits: [],
+        subscribes: ['*'],
+        defaultEnabled: () => true
     }
 ]);
 

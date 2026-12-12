@@ -995,6 +995,7 @@ const INITIAL_TREASURES = [
             if (activeTab !== 'terminals' || terminalsModuleStatus === 'ready' || terminalsModuleStatus === 'loading') return;
             setTerminalsModuleStatus('loading');
             loadScriptOnce('teacher/stage2-panels.js')
+                .then(() => loadScriptOnce('teacher/stage3-panels.js'))
                 .then(() => loadScriptOnce('teacher/terminals-module.js'))
                 .then(() => {
                     if (typeof window.createTerminalsView === 'function') {

@@ -226,6 +226,7 @@ const createTestSandboxManager = ({ mainDb, mainDbPath }) => {
                     copyTableRows(mainDb, sandboxDb, 'exam_archives', `SELECT * FROM exam_archives WHERE class_id IN (${memberPlaceholders})`, memberClassIds);
                     copyTableRows(mainDb, sandboxDb, 'exam_scores', `SELECT * FROM exam_scores WHERE class_id IN (${memberPlaceholders})`, memberClassIds);
                     copyTableRows(mainDb, sandboxDb, 'class_whispers', `SELECT * FROM class_whispers WHERE class_id IN (${memberPlaceholders})`, memberClassIds);
+                    copyTableRows(mainDb, sandboxDb, 'plugin_sandbox_drafts', `SELECT * FROM plugin_sandbox_drafts WHERE class_id IN (${memberPlaceholders})`, memberClassIds);
                 }
             }
         })();
