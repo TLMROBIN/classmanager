@@ -85,6 +85,7 @@
         const [myLedger, setMyLedger] = useState([]);
         const [ledgerCategoryFilter, setLedgerCategoryFilter] = useState('all');
         const [examData, setExamData] = useState({ exams: [], blockedError: '' });
+        const [growthData, setGrowthData] = useState({ archive: null, blockedError: '', error: '' });
         const [treasureData, setTreasureData] = useState({ treasures: [], balance: 0 });
         const [messagesData, setMessagesData] = useState([]);
         const [whispersData, setWhispersData] = useState({ whispers: [], blockedError: '' });
@@ -126,6 +127,7 @@
             setMyLedger([]);
             setLedgerCategoryFilter('all');
             setExamData({ exams: [], blockedError: '' });
+            setGrowthData({ archive: null, blockedError: '', error: '' });
             setTreasureData({ treasures: [], balance: 0 });
             setMessagesData([]);
             setWhispersData({ whispers: [], blockedError: '' });
@@ -301,6 +303,18 @@
                     return;
                 }
                 if (res.ok) setExamData({ exams: res.data?.exams || [], blockedError: '' });
+            } else if (tab === 'growth') {
+                const res = await apiJson('/api/student/growth-archive', { signal: controller.signal });
+                if (handleSessionFailure(res)) return;
+                if (res.status === 403 && res.data?.code === 'KIOSK_PRIVACY_BLOCKED') {
+                    setGrowthData({ archive: null, blockedError: res.data.error, error: '' });
+                    return;
+                }
+                if (res.ok) {
+                    setGrowthData({ archive: res.data?.archive || null, blockedError: '', error: '' });
+                } else {
+                    setGrowthData({ archive: null, blockedError: '', error: res.data?.error || '加载成长档案失败' });
+                }
             } else if (tab === 'interact') {
                 const [tRes, mRes, wRes, pRes] = await Promise.all([
                     apiJson('/api/student/treasures', { signal: controller.signal }),
@@ -653,6 +667,7 @@
             { id: 'feed', label: '动态' },
             { id: 'ledger', label: '账单' },
             { id: 'exams', label: '成绩' },
+            { id: 'growth', label: '成长档案' },
             { id: 'interact', label: '互动' },
             ...(me.roles?.length > 0 && cls.tabletOfficerEnabled !== false ? [{ id: 'officer', label: '班委工作台' }] : []),
             { id: 'account', label: '我的' }
@@ -815,6 +830,81 @@
                                     )
                                 ))
                             )
+                ),
+
+                // 3.5 Growth Archive (Cross-semester/class, strictly no exam scores or whispers)
+                visibleTab === 'growth' && h('div', { className: 'bg-white border border-gray-200 rounded-xl p-5 space-y-5' },
+                    h('div', { className: 'flex flex-wrap items-center justify-between gap-2' },
+                        h('h2', { className: 'text-lg font-bold text-gray-800' }, '我的综合素质成长档案'),
+                        h('span', { className: 'text-xs px-2.5 py-1 rounded-full bg-blue-50 text-blue-700' }, '跨学期连续记录 · 不含考试成绩')
+                    ),
+                    growthData.blockedError
+                        ? h('div', { className: 'p-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm' }, growthData.blockedError)
+                        : growthData.error
+                            ? h('div', { className: 'p-4 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-sm' }, growthData.error)
+                            : !growthData.archive
+                                ? h('div', { className: 'text-sm text-gray-400 py-8 text-center' }, '正在加载个人成长档案...')
+                                : h('div', { className: 'space-y-5' },
+                                    h('div', { className: 'grid grid-cols-2 sm:grid-cols-4 gap-3' },
+                                        h('div', { className: 'p-3 rounded-lg bg-blue-50 border border-blue-100' },
+                                            h('div', { className: 'text-xs text-blue-700' }, '正向激励累计'),
+                                            h('div', { className: 'font-mono text-xl font-bold text-blue-900 mt-0.5' }, `+${growthData.archive.overview?.totalPositivePoints ?? 0}`)
+                                        ),
+                                        h('div', { className: 'p-3 rounded-lg bg-green-50 border border-green-100' },
+                                            h('div', { className: 'text-xs text-green-700' }, '出勤率 / 准点率'),
+                                            h('div', { className: 'font-mono text-xl font-bold text-green-900 mt-0.5' }, `${growthData.archive.attendance?.attendanceRate ?? 0}% / ${growthData.archive.attendance?.punctualRate ?? 0}%`)
+                                        ),
+                                        h('div', { className: 'p-3 rounded-lg bg-indigo-50 border border-indigo-100' },
+                                            h('div', { className: 'text-xs text-indigo-700' }, '班委任职 / 悬赏任务'),
+                                            h('div', { className: 'font-mono text-xl font-bold text-indigo-900 mt-0.5' }, `${growthData.archive.overview?.dutyCount ?? 0} / ${growthData.archive.overview?.completedTaskCount ?? 0}`)
+                                        ),
+                                        h('div', { className: 'p-3 rounded-lg bg-gray-50 border border-gray-200' },
+                                            h('div', { className: 'text-xs text-gray-600' }, '跨班历程数'),
+                                            h('div', { className: 'font-mono text-xl font-bold text-gray-800 mt-0.5' }, String(growthData.archive.classJourney?.length ?? 0))
+                                        )
+                                    ),
+                                    h('div', { className: 'space-y-2' },
+                                        h('h3', { className: 'text-sm font-bold text-gray-800' }, '综评五维成长指数'),
+                                        h('div', { className: 'grid grid-cols-1 sm:grid-cols-5 gap-2.5' },
+                                            (growthData.archive.dimensions || []).map((dim) => h('div', { key: dim.dimension, className: 'p-3 rounded-lg border border-gray-200 bg-gray-50 space-y-1.5' },
+                                                h('div', { className: 'flex items-center justify-between text-xs font-bold text-gray-800' },
+                                                    h('span', null, dim.dimension),
+                                                    h('span', { className: 'font-mono text-blue-700' }, `${dim.score}分`)
+                                                ),
+                                                h('div', { className: 'w-full h-2 bg-gray-200 rounded-full overflow-hidden' },
+                                                    h('div', { className: 'h-full bg-blue-600', style: { width: `${Math.min(100, Math.max(0, dim.score))}%` } })
+                                                ),
+                                                h('div', { className: 'text-[11px] text-gray-500' }, `正向 +${dim.positivePoints} · 净分 ${dim.netPoints}`)
+                                            ))
+                                        )
+                                    ),
+                                    h('div', { className: 'grid grid-cols-1 lg:grid-cols-2 gap-4' },
+                                        h('div', { className: 'space-y-2' },
+                                            h('h3', { className: 'text-sm font-bold text-gray-800' }, '七类成长分布与班务'),
+                                            h('div', { className: 'grid grid-cols-2 gap-2' },
+                                                (growthData.archive.categories || []).map((cat) => h('div', { key: cat.category, className: 'p-2.5 rounded-lg border border-gray-200 text-xs flex justify-between' },
+                                                    h('span', { className: 'font-medium text-gray-800' }, cat.category),
+                                                    h('span', { className: 'font-mono text-gray-600' }, `+${cat.positivePoints} / -${cat.negativePoints}`)
+                                                ))
+                                            ),
+                                            (growthData.archive.tasksAndDuties?.duties || []).length > 0 && h('div', { className: 'p-3 rounded-lg bg-blue-50 text-xs text-blue-900' },
+                                                '曾任/现任班委：',
+                                                growthData.archive.tasksAndDuties.duties.map((d) => `${d.classTitle}·${d.roleName}`).join('、')
+                                            )
+                                        ),
+                                        h('div', { className: 'space-y-2' },
+                                            h('h3', { className: 'text-sm font-bold text-gray-800' }, '跨学期/跨班历程与荣誉高光'),
+                                            (growthData.archive.classJourney || []).map((j) => h('div', { key: j.enrollmentId, className: 'p-2.5 rounded-lg border border-gray-200 text-xs flex justify-between' },
+                                                h('span', null, `${j.classTitle}（${j.gradeLabel || '未标年级'} · ${j.status === 'active' ? '在籍' : '已归档'}）`),
+                                                h('span', { className: 'font-mono text-green-700' }, `+${j.positivePoints} · ${j.ledgerCount}条`)
+                                            )),
+                                            (growthData.archive.honors || []).slice(0, 8).map((item) => h('div', { key: item.id, className: 'p-2.5 rounded-lg bg-gray-50 border border-gray-200 text-xs flex justify-between' },
+                                                h('span', null, `[${item.dimension}] ${item.reason}`),
+                                                h('span', { className: 'font-mono font-semibold text-green-600' }, `+${item.points}`)
+                                            ))
+                                        )
+                                    )
+                                )
                 ),
 
                 // 4. Interact (Treasure + Public Wall + Whispers + Pet)

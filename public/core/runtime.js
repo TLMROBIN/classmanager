@@ -340,10 +340,14 @@
         delete fetchOptions.includeMaintenanceAuth;
         delete fetchOptions.deferAuthRedirect;
 
+        const activeClassHeaders = typeof window.__getActiveClassHeaders__ === 'function'
+            ? window.__getActiveClassHeaders__()
+            : {};
         const res = await fetch(url, {
             ...fetchOptions,
             headers: {
                 ...window.__getAuthHeaders__(),
+                ...activeClassHeaders,
                 ...getTestRequestHeaders(),
                 ...(includeMaintenanceAuth ? getAdminAuthHeaders() : {}),
                 ...(fetchOptions.headers || {})

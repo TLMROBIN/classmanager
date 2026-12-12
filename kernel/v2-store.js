@@ -191,7 +191,13 @@ const ensureClassForUser = (db, userId, options = {}) => {
     const existing = findPrimaryClassForUser(db, normalizedUserId);
     if (existing) return existing;
 
-    const classId = options.classId || getDefaultClassIdForUser(normalizedUserId);
+    let classId = options.classId || getDefaultClassIdForUser(normalizedUserId);
+    if (!options.classId) {
+        const collision = db.prepare('SELECT id FROM classes WHERE id = ? LIMIT 1').get(classId);
+        if (collision) {
+            classId = `cls_u${normalizedUserId}_${crypto.randomBytes(4).toString('hex')}`;
+        }
+    }
     const config = isPlainObject(options.config) ? options.config : {};
     const title = String(options.title || config?.systemConfig?.className || '我的班级').trim() || '我的班级';
 
@@ -1568,6 +1574,7 @@ const emitTaskCompletionsDiff = (db, eventBus, classId, previousTasks, nextTasks
 const createV2CompatStore = ({
     db,
     userId,
+    classId = null,
     mode = 'formal',
     testSessionId = null,
     eventBus = null,
@@ -1577,13 +1584,27 @@ const createV2CompatStore = ({
     if (!Number.isFinite(normalizedUserId)) {
         throw new Error('无效用户上下文');
     }
+    const explicitClassId = typeof classId === 'string' && classId.trim() ? classId.trim() : null;
 
     const resolveExistingClassId = () => {
+        if (explicitClassId) {
+            const row = db.prepare('SELECT id FROM classes WHERE id = ? LIMIT 1').get(explicitClassId);
+            return row ? row.id : null;
+        }
         const row = findPrimaryClassForUser(db, normalizedUserId);
         return row ? row.id : null;
     };
 
-    const resolveOrCreateClassId = () => ensureClassForUser(db, normalizedUserId).id;
+    const resolveOrCreateClassId = () => {
+        if (explicitClassId) {
+            const row = db.prepare('SELECT id FROM classes WHERE id = ? LIMIT 1').get(explicitClassId);
+            if (!row) {
+                throw new Error(`目标班级不存在: ${explicitClassId}`);
+            }
+            return row.id;
+        }
+        return ensureClassForUser(db, normalizedUserId).id;
+    };
 
     const readDataKey = (dataKey) => {
         const classId = resolveExistingClassId();

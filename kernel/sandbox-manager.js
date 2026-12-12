@@ -85,8 +85,58 @@ const createTestSandboxManager = ({ mainDb, mainDbPath }) => {
         const sandboxDb = openSandboxDb(filePath);
         ensureSchema(sandboxDb);
 
-        const classRows = mainDb.prepare('SELECT id FROM classes WHERE owner_teacher_id = ?').all(normalizedUserId);
-        const classIds = classRows.map((row) => row.id);
+        const memberClassIdSet = new Set();
+        mainDb.prepare('SELECT id FROM classes WHERE owner_teacher_id = ?').all(normalizedUserId)
+            .forEach((row) => memberClassIdSet.add(row.id));
+        mainDb.prepare('SELECT class_id AS id FROM class_teachers WHERE teacher_id = ?').all(normalizedUserId)
+            .forEach((row) => memberClassIdSet.add(row.id));
+
+        const classIdSet = new Set(memberClassIdSet);
+
+        const staffRoles = mainDb.prepare(`
+            SELECT role, scope_json
+            FROM school_staff_roles
+            WHERE teacher_id = ? AND role IN ('school_viewer', 'school_admin')
+        `).all(normalizedUserId);
+
+        for (const staffRole of staffRoles) {
+            let scope = {};
+            try {
+                scope = staffRole.scope_json ? JSON.parse(staffRole.scope_json) : {};
+            } catch (_) {
+                scope = {};
+            }
+            if (staffRole.role === 'school_admin' || scope?.all === true) {
+                mainDb.prepare('SELECT id FROM classes').all().forEach((row) => classIdSet.add(row.id));
+                break;
+            }
+            const scopeClassIds = Array.isArray(scope?.classIds) ? scope.classIds.map(String).filter(Boolean) : [];
+            if (scopeClassIds.length > 0) {
+                const ph = scopeClassIds.map(() => '?').join(', ');
+                mainDb.prepare(`SELECT id FROM classes WHERE id IN (${ph})`).all(...scopeClassIds)
+                    .forEach((row) => classIdSet.add(row.id));
+            }
+            const scopeGrades = Array.isArray(scope?.gradeNames) ? scope.gradeNames.map(String).filter(Boolean) : [];
+            if (scopeGrades.length > 0) {
+                const ph = scopeGrades.map(() => '?').join(', ');
+                mainDb.prepare(`
+                    SELECT c.id
+                    FROM classes c
+                    LEFT JOIN school_class_catalog scc ON scc.catalog_code = c.catalog_code
+                    WHERE COALESCE(NULLIF(c.grade_label, ''), scc.grade_name, '') IN (${ph})
+                `).all(...scopeGrades)
+                    .forEach((row) => classIdSet.add(row.id));
+            }
+            const scopeCatalogs = Array.isArray(scope?.catalogCodes) ? scope.catalogCodes.map(String).filter(Boolean) : [];
+            if (scopeCatalogs.length > 0) {
+                const ph = scopeCatalogs.map(() => '?').join(', ');
+                mainDb.prepare(`SELECT id FROM classes WHERE catalog_code IN (${ph})`).all(...scopeCatalogs)
+                    .forEach((row) => classIdSet.add(row.id));
+            }
+        }
+
+        const classIds = [...classIdSet];
+        const memberClassIds = [...memberClassIdSet];
 
         sandboxDb.transaction(() => {
             copyTableRows(mainDb, sandboxDb, 'deployment_settings', 'SELECT * FROM deployment_settings');
@@ -99,6 +149,10 @@ const createTestSandboxManager = ({ mainDb, mainDbPath }) => {
                     `SELECT DISTINCT teacher_id FROM class_teachers WHERE class_id IN (${placeholders})`
                 ).all(...classIds);
                 extraTeachers.forEach((row) => teacherIds.add(Number(row.teacher_id)));
+                const ownerTeachers = mainDb.prepare(
+                    `SELECT DISTINCT owner_teacher_id FROM classes WHERE id IN (${placeholders})`
+                ).all(...classIds);
+                ownerTeachers.forEach((row) => teacherIds.add(Number(row.owner_teacher_id)));
             }
 
             const teacherIdList = [...teacherIds];
@@ -165,11 +219,14 @@ const createTestSandboxManager = ({ mainDb, mainDbPath }) => {
                     classIds
                 );
                 copyTableRows(mainDb, sandboxDb, 'point_ledger', `SELECT * FROM point_ledger WHERE class_id IN (${classPlaceholders})`, classIds);
-                copyTableRows(mainDb, sandboxDb, 'exam_archives', `SELECT * FROM exam_archives WHERE class_id IN (${classPlaceholders})`, classIds);
-                copyTableRows(mainDb, sandboxDb, 'exam_scores', `SELECT * FROM exam_scores WHERE class_id IN (${classPlaceholders})`, classIds);
                 copyTableRows(mainDb, sandboxDb, 'class_plugins', `SELECT * FROM class_plugins WHERE class_id IN (${classPlaceholders})`, classIds);
                 copyTableRows(mainDb, sandboxDb, 'plugin_storage', `SELECT * FROM plugin_storage WHERE class_id IN (${classPlaceholders})`, classIds);
-                copyTableRows(mainDb, sandboxDb, 'class_whispers', `SELECT * FROM class_whispers WHERE class_id IN (${classPlaceholders})`, classIds);
+                if (memberClassIds.length > 0) {
+                    const memberPlaceholders = memberClassIds.map(() => '?').join(', ');
+                    copyTableRows(mainDb, sandboxDb, 'exam_archives', `SELECT * FROM exam_archives WHERE class_id IN (${memberPlaceholders})`, memberClassIds);
+                    copyTableRows(mainDb, sandboxDb, 'exam_scores', `SELECT * FROM exam_scores WHERE class_id IN (${memberPlaceholders})`, memberClassIds);
+                    copyTableRows(mainDb, sandboxDb, 'class_whispers', `SELECT * FROM class_whispers WHERE class_id IN (${memberPlaceholders})`, memberClassIds);
+                }
             }
         })();
 

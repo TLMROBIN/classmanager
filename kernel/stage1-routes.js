@@ -44,6 +44,7 @@ const {
     readStudentPetState,
     performPetAction
 } = require('./student-actions');
+const { requireClassPermission } = require('./stage2-collab');
 
 const VALID_TERMINAL_MODES = new Set(['kiosk_only', 'tablet_first', 'hybrid']);
 const VALID_TABLET_SESSION_MODES = new Set(['personal', 'shared_5m']);
@@ -950,6 +951,7 @@ const registerStage1Routes = ({
     });
 
     app.put('/api/teacher/terminal-settings', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'owner')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1072,6 +1074,7 @@ const registerStage1Routes = ({
     };
 
     app.get('/api/teacher/class/claim-request', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'owner')) return;
         const store = getRequestDataStore(req);
         const classId = store.ensureClassId();
         const row = db.prepare(`
@@ -1098,6 +1101,7 @@ const registerStage1Routes = ({
     });
 
     app.delete('/api/teacher/class/claim-request', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'owner')) return;
         const store = getRequestDataStore(req);
         const classId = store.ensureClassId();
         const result = db.prepare("UPDATE class_claim_requests SET status = 'cancelled', reviewed_at_ms = ? WHERE class_id = ? AND status = 'pending'")
@@ -1236,6 +1240,7 @@ const registerStage1Routes = ({
     });
 
     app.post('/api/teacher/class/claim', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'owner')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1339,6 +1344,7 @@ const registerStage1Routes = ({
     });
 
     app.post('/api/teacher/kiosk/pairing-code', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'owner')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1378,6 +1384,7 @@ const registerStage1Routes = ({
     });
 
     app.get('/api/teacher/kiosk/devices', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'owner')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1402,6 +1409,7 @@ const registerStage1Routes = ({
     });
 
     app.delete('/api/teacher/kiosk/devices/:id', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'owner')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1427,6 +1435,7 @@ const registerStage1Routes = ({
     });
 
     app.get('/api/teacher/roles', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'rosterManage')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1439,6 +1448,7 @@ const registerStage1Routes = ({
     });
 
     app.post('/api/teacher/roles', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'rosterManage')) return;
         const store = getRequestDataStore(req);
         const result = upsertClassRole(store.db, store.ensureClassId(), req.body);
         if (!result.ok) {
@@ -1448,6 +1458,7 @@ const registerStage1Routes = ({
     });
 
     app.put('/api/teacher/roles/:id', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'rosterManage')) return;
         const store = getRequestDataStore(req);
         const result = upsertClassRole(store.db, store.ensureClassId(), {
             ...(isPlainObject(req.body) ? req.body : {}),
@@ -1460,12 +1471,14 @@ const registerStage1Routes = ({
     });
 
     app.delete('/api/teacher/roles/:id', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'rosterManage')) return;
         const store = getRequestDataStore(req);
         const result = deleteClassRole(store.db, store.ensureClassId(), req.params.id);
         return res.json({ success: true, deleted: result.deleted });
     });
 
     app.put('/api/teacher/roles/:id/members', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'rosterManage')) return;
         const store = getRequestDataStore(req);
         const result = setRoleMembers(store.db, store.ensureClassId(), req.params.id, req.body?.enrollmentIds || []);
         if (!result.ok) {
@@ -1475,12 +1488,14 @@ const registerStage1Routes = ({
     });
 
     app.get('/api/teacher/ledger/pending', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'pointsWrite')) return;
         const store = getRequestDataStore(req);
         const entries = listPendingLedger(store.db, store.ensureClassId());
         res.json({ success: true, entries });
     });
 
     app.post('/api/teacher/ledger/approve', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'pointsWrite')) return;
         const store = getRequestDataStore(req);
         const nowMs = getRequestNow(req).getTime();
         const ids = Array.isArray(req.body?.ledgerIds)
@@ -1491,7 +1506,10 @@ const registerStage1Routes = ({
             eventBus,
             classId: store.ensureClassId(),
             ledgerIds: ids,
-            teacherUser: req.user,
+            teacherUser: {
+                ...req.user,
+                username: req.classContext?.operatorLabel || req.user?.username
+            },
             nowMs,
             testSessionId: req.testSession?.id || null
         });
@@ -1502,6 +1520,7 @@ const registerStage1Routes = ({
     });
 
     app.post('/api/teacher/ledger/reject', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'pointsWrite')) return;
         const store = getRequestDataStore(req);
         const nowMs = getRequestNow(req).getTime();
         const ids = Array.isArray(req.body?.ledgerIds)
@@ -1511,7 +1530,10 @@ const registerStage1Routes = ({
             db: store.db,
             classId: store.ensureClassId(),
             ledgerIds: ids,
-            teacherUser: req.user,
+            teacherUser: {
+                ...req.user,
+                username: req.classContext?.operatorLabel || req.user?.username
+            },
             rejectReason: req.body?.reason || '',
             nowMs
         });
@@ -1522,6 +1544,7 @@ const registerStage1Routes = ({
     });
 
     app.get('/api/teacher/ledger/officer-recent', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'pointsWrite')) return;
         const store = getRequestDataStore(req);
         const sinceMs = req.query?.sinceMs != null ? Number(req.query.sinceMs) : null;
         const operatorId = typeof req.query?.operatorId === 'string' ? req.query.operatorId.trim() : null;
@@ -1534,6 +1557,7 @@ const registerStage1Routes = ({
     });
 
     app.post('/api/teacher/ledger/revert', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'pointsWrite')) return;
         const store = getRequestDataStore(req);
         const nowMs = getRequestNow(req).getTime();
         const ledgerIds = Array.isArray(req.body?.ledgerIds)
@@ -1545,7 +1569,10 @@ const registerStage1Routes = ({
             classId: store.ensureClassId(),
             ledgerIds,
             batchId: req.body?.batchId || null,
-            teacherUser: req.user,
+            teacherUser: {
+                ...req.user,
+                username: req.classContext?.operatorLabel || req.user?.username
+            },
             nowMs,
             testSessionId: req.testSession?.id || null
         });
@@ -1560,6 +1587,7 @@ const registerStage1Routes = ({
     });
 
     app.get('/api/teacher/students/pins', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'rosterManage')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1601,6 +1629,7 @@ const registerStage1Routes = ({
     });
 
     app.post('/api/teacher/students/:enrollmentId/pin', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'rosterManage')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1646,6 +1675,7 @@ const registerStage1Routes = ({
     });
 
     app.post('/api/teacher/students/pins/batch', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'rosterManage')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1701,6 +1731,7 @@ const registerStage1Routes = ({
     });
 
     app.get('/api/teacher/enrollments/pending', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'rosterManage')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1726,6 +1757,7 @@ const registerStage1Routes = ({
     });
 
     app.post('/api/teacher/enrollments/:id/approve', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'rosterManage')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1787,6 +1819,7 @@ const registerStage1Routes = ({
     });
 
     app.post('/api/teacher/enrollments/:id/reject', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'rosterManage')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1798,6 +1831,7 @@ const registerStage1Routes = ({
     });
 
     app.get('/api/teacher/messages', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'messagesModerate')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1810,6 +1844,7 @@ const registerStage1Routes = ({
     });
 
     app.post('/api/teacher/messages/:id/moderate', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'messagesModerate')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1835,7 +1870,7 @@ const registerStage1Routes = ({
             const nextStatus = action === 'approve' ? 'approved' : 'rejected';
             nextList = list.map((item, i) => (
                 i === idx
-                    ? { ...item, status: nextStatus, moderatedAtMs: nowMs, moderatedBy: req.user.username }
+                    ? { ...item, status: nextStatus, moderatedAtMs: nowMs, moderatedBy: req.classContext?.operatorLabel || req.user.username }
                     : item
             ));
         }
@@ -1859,6 +1894,7 @@ const registerStage1Routes = ({
     });
 
     app.get('/api/teacher/whispers', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'messagesModerate')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -1886,6 +1922,7 @@ const registerStage1Routes = ({
     });
 
     app.post('/api/teacher/whispers/:id/reply', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+        if (!requireClassPermission(req, res, 'messagesModerate')) return;
         const store = getRequestDataStore(req);
         const targetDb = store.db;
         const classId = store.ensureClassId();
@@ -2217,6 +2254,7 @@ const registerStage1Routes = ({
         const compatStore = createV2CompatStore({
             db: targetDb,
             userId: req.kioskClass.ownerTeacherId,
+            classId: req.kioskClass.id,
             mode: req.testSession ? 'test' : 'formal',
             testSessionId: req.testSession?.id || null,
             eventBus,
@@ -2456,6 +2494,7 @@ const registerStage1Routes = ({
         const compatStore = createV2CompatStore({
             db: targetDb,
             userId: req.kioskClass.ownerTeacherId,
+            classId: req.kioskClass.id,
             mode: req.testSession ? 'test' : 'formal',
             testSessionId: req.testSession?.id || null,
             eventBus,
@@ -3177,6 +3216,7 @@ const registerStage1Routes = ({
         const compatStore = createV2CompatStore({
             db: targetDb,
             userId: Number(targetDb.prepare('SELECT owner_teacher_id FROM classes WHERE id = ?').get(req.studentClass.id)?.owner_teacher_id),
+            classId: req.studentClass.id,
             mode: req.testSession ? 'test' : 'formal',
             testSessionId: req.testSession?.id || null,
             eventBus,
@@ -3208,7 +3248,12 @@ const registerStage1Routes = ({
     void STANDARD_ATTENDANCE_STATUSES;
     return {
         clearSandboxRateLimits,
-        clearSandboxTerminalCookies
+        clearSandboxTerminalCookies,
+        resolveOptionalSandboxForTerminal,
+        studentAuthMiddleware,
+        requirePinChangedMiddleware,
+        getTargetDb,
+        getRequestNowMs
     };
 };
 

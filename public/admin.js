@@ -155,6 +155,23 @@
 
         const tbody = document.getElementById('userList');
         tbody.replaceChildren(...data.users.map(createUserRow));
+
+        const teacherSelect = document.getElementById('staffRoleTeacherSelect');
+        if (teacherSelect) {
+            const prev = teacherSelect.value;
+            teacherSelect.textContent = '';
+            const defaultOpt = document.createElement('option');
+            defaultOpt.value = '';
+            defaultOpt.textContent = '-- 选择教师账号 --';
+            teacherSelect.appendChild(defaultOpt);
+            data.users.filter((u) => u.role === 'user').forEach((u) => {
+                const opt = document.createElement('option');
+                opt.value = String(u.id);
+                opt.textContent = `${u.username} (#${u.id})`;
+                teacherSelect.appendChild(opt);
+            });
+            if (prev) teacherSelect.value = prev;
+        }
     };
 
     const toggleRole = async (userId, currentRole) => {
@@ -552,6 +569,165 @@
         await Promise.all([loadClaimRequests(), loadCatalogList()]);
     };
 
+    const formatStaffScopeText = (scope) => {
+        if (!scope || typeof scope !== 'object') return '-';
+        if (scope.all) return '全校全部班级';
+        const parts = [];
+        if (Array.isArray(scope.gradeNames) && scope.gradeNames.length > 0) {
+            parts.push('年级: ' + scope.gradeNames.join(', '));
+        }
+        if (Array.isArray(scope.catalogCodes) && scope.catalogCodes.length > 0) {
+            parts.push('目录: ' + scope.catalogCodes.join(', '));
+        }
+        if (Array.isArray(scope.classIds) && scope.classIds.length > 0) {
+            parts.push('班级ID: ' + scope.classIds.join(', '));
+        }
+        return parts.length > 0 ? parts.join(' | ') : '未指定范围';
+    };
+
+    const loadStaffRoles = async () => {
+        const res = await fetchWithAuth('/api/admin/staff-roles');
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        const tbody = document.getElementById('staffRoleList');
+        if (!tbody) return;
+        tbody.textContent = '';
+
+        const rows = Array.isArray(data?.staffRoles) ? data.staffRoles : [];
+        if (rows.length === 0) {
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 4;
+            td.className = 'px-3 py-4 text-center text-gray-400';
+            td.textContent = '暂无校级视角授权';
+            tr.appendChild(td);
+            tbody.appendChild(tr);
+            return;
+        }
+
+        rows.forEach((item) => {
+            const tr = document.createElement('tr');
+            tr.appendChild(createCell(item.username, 'px-3 py-2 text-gray-800 font-medium'));
+            tr.appendChild(createCell(item.role, 'px-3 py-2 font-mono text-indigo-700'));
+            tr.appendChild(createCell(formatStaffScopeText(item.scope), 'px-3 py-2 text-gray-600'));
+            const actionTd = document.createElement('td');
+            actionTd.className = 'px-3 py-2 text-right';
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'text-red-600 hover:text-red-800';
+            delBtn.textContent = '撤销';
+            delBtn.addEventListener('click', () => {
+                void deleteStaffRole(item.teacherId, item.role);
+            });
+            actionTd.appendChild(delBtn);
+            tr.appendChild(actionTd);
+            tbody.appendChild(tr);
+        });
+    };
+
+    const saveStaffRole = async () => {
+        const teacherId = document.getElementById('staffRoleTeacherSelect')?.value || '';
+        const role = document.getElementById('staffRoleSelect')?.value || 'school_viewer';
+        const all = Boolean(document.getElementById('staffScopeAllCheckbox')?.checked);
+        const gradeRaw = document.getElementById('staffScopeGradesInput')?.value || '';
+        const catalogRaw = document.getElementById('staffScopeCatalogsInput')?.value || '';
+        if (!teacherId) {
+            alert('请先选择教师账号');
+            return;
+        }
+        const splitCsv = (val) => val.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+        const res = await fetchWithAuth(`/api/admin/staff-roles/${encodeURIComponent(teacherId)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                role,
+                scope: {
+                    all,
+                    gradeNames: splitCsv(gradeRaw),
+                    catalogCodes: splitCsv(catalogRaw),
+                    classIds: []
+                }
+            })
+        });
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        if (!res.ok || !data?.success) {
+            alert((data && data.error) || '保存校级视角失败');
+            return;
+        }
+        await loadStaffRoles();
+        alert('校级视角授权已保存');
+    };
+
+    const deleteStaffRole = async (teacherId, role) => {
+        const res = await fetchWithAuth(`/api/admin/staff-roles/${encodeURIComponent(teacherId)}/${encodeURIComponent(role)}`, {
+            method: 'DELETE'
+        });
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        if (!res.ok || !data?.success) {
+            alert((data && data.error) || '撤销授权失败');
+            return;
+        }
+        await loadStaffRoles();
+    };
+
+    let adminTaxonomyDraft = {};
+
+    const loadAdminTaxonomy = async () => {
+        const res = await fetchWithAuth('/api/admin/taxonomy');
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        if (!data || !data.success) return;
+
+        const grid = document.getElementById('adminTaxonomyGrid');
+        if (!grid) return;
+        grid.textContent = '';
+
+        const cats = Array.isArray(data.standardCategories) ? data.standardCategories : [];
+        const dims = Array.isArray(data.standardDimensions) ? data.standardDimensions : [];
+        adminTaxonomyDraft = { ...(data.compEvalMapping || {}) };
+
+        cats.forEach((cat) => {
+            const box = document.createElement('div');
+            box.className = 'p-3 rounded-lg border border-gray-200 bg-gray-50 space-y-1.5';
+            const label = document.createElement('label');
+            label.className = 'block text-xs font-bold text-gray-700';
+            label.textContent = cat;
+            const select = document.createElement('select');
+            select.className = 'w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs bg-white';
+            dims.forEach((dim) => {
+                const opt = document.createElement('option');
+                opt.value = dim;
+                opt.textContent = dim;
+                select.appendChild(opt);
+            });
+            select.value = adminTaxonomyDraft[cat] || dims[0] || '思想品德';
+            select.addEventListener('change', () => {
+                adminTaxonomyDraft[cat] = select.value;
+            });
+            box.appendChild(label);
+            box.appendChild(select);
+            grid.appendChild(box);
+        });
+    };
+
+    const saveAdminTaxonomy = async () => {
+        const res = await fetchWithAuth('/api/admin/taxonomy', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ compEvalMapping: adminTaxonomyDraft })
+        });
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        if (!res.ok || !data?.success) {
+            alert((data && data.error) || '保存全校默认映射失败');
+            return;
+        }
+        await loadAdminTaxonomy();
+        alert('全校综评五维默认映射已保存');
+    };
+
     const saveDeploymentBtn = document.getElementById('saveDeploymentBtn');
     if (saveDeploymentBtn) {
         saveDeploymentBtn.addEventListener('click', () => { void saveDeploymentSettings(); });
@@ -559,6 +735,14 @@
     const addCatalogBtn = document.getElementById('addCatalogBtn');
     if (addCatalogBtn) {
         addCatalogBtn.addEventListener('click', () => { void addCatalogItem(); });
+    }
+    const saveStaffRoleBtn = document.getElementById('saveStaffRoleBtn');
+    if (saveStaffRoleBtn) {
+        saveStaffRoleBtn.addEventListener('click', () => { void saveStaffRole(); });
+    }
+    const saveAdminTaxonomyBtn = document.getElementById('saveAdminTaxonomyBtn');
+    if (saveAdminTaxonomyBtn) {
+        saveAdminTaxonomyBtn.addEventListener('click', () => { void saveAdminTaxonomy(); });
     }
 
     document.getElementById('logoutBtn').addEventListener('click', () => {
@@ -586,7 +770,15 @@
                 badge.classList.remove('hidden');
             }
 
-            await Promise.all([loadStats(), loadUsers(), loadDeploymentSettings(), loadCatalogList(), loadClaimRequests()]);
+            await Promise.all([
+                loadStats(),
+                loadUsers(),
+                loadDeploymentSettings(),
+                loadCatalogList(),
+                loadClaimRequests(),
+                loadStaffRoles(),
+                loadAdminTaxonomy()
+            ]);
         } catch (error) {
             console.error('初始化管理员后台失败:', error);
             alert(error.message || '无法验证登录状态，请刷新重试');

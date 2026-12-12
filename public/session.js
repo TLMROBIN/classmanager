@@ -2,6 +2,7 @@
     const LOGIN_URL = '/login.html';
     const ADMIN_URL = '/admin.html';
     const USER_HOME_URL = '/';
+    const ACTIVE_CLASS_STORAGE_KEY = 'cm_active_class_id';
 
     let currentUser = null;
     let serverRuntime = null;
@@ -20,6 +21,7 @@
         safeRemoveItem(localStorage, 'token');
         safeRemoveItem(localStorage, 'user');
         safeRemoveItem(localStorage, 'cm_battle_snapshots_v1');
+        safeRemoveItem(localStorage, ACTIVE_CLASS_STORAGE_KEY);
         safeRemoveItem(sessionStorage, 'maintenance_token');
         safeRemoveItem(sessionStorage, 'maintenance_token_expires_at');
     };
@@ -77,6 +79,36 @@
 
     window.__getAuthHeaders__ = function () {
         return {};
+    };
+
+    window.__getActiveClassId__ = function () {
+        try {
+            const raw = localStorage.getItem(ACTIVE_CLASS_STORAGE_KEY);
+            return typeof raw === 'string' && raw.trim() ? raw.trim() : '';
+        } catch (_) {
+            return '';
+        }
+    };
+
+    window.__setActiveClassId__ = function (classId) {
+        try {
+            const clean = typeof classId === 'string'
+                ? classId.trim()
+                : (classId != null ? String(classId).trim() : '');
+            if (clean) {
+                localStorage.setItem(ACTIVE_CLASS_STORAGE_KEY, clean);
+            } else {
+                localStorage.removeItem(ACTIVE_CLASS_STORAGE_KEY);
+            }
+            return clean;
+        } catch (_) {
+            return '';
+        }
+    };
+
+    window.__getActiveClassHeaders__ = function () {
+        const classId = window.__getActiveClassId__();
+        return classId ? { 'X-Class-Id': classId } : {};
     };
 
     window.__getCurrentUser__ = function () {

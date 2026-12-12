@@ -28,6 +28,14 @@ const { ensureClassForUser, createV2CompatStore, stringifyComparable } = require
 const { createTestSandboxManager } = require('./kernel/sandbox-manager');
 const { findUnmigratedLegacyUsers } = require('./kernel/migrate-v1-to-v2');
 const { registerStage1HtmlRoutes, registerStage1Routes } = require('./kernel/stage1-routes');
+const { registerStage2Routes } = require('./kernel/stage2-routes');
+const {
+    OWNER_FULL_PERMISSIONS,
+    getRequestedClassIdFromRequest,
+    resolveTeacherClassContext,
+    requireClassPermission,
+    validateCollaboratorDataMutation
+} = require('./kernel/stage2-collab');
 const { deviceFirewallForStudentPrivacy } = require('./kernel/terminal-auth');
 
 const app = express();
@@ -305,33 +313,47 @@ const createDataStore = (req, userId = req?.user?.id) => {
     if (!Number.isFinite(normalizedUserId)) {
         throw new Error('无效用户上下文');
     }
+
+    const isTest = Boolean(req?.testSession?.id);
+    const sessionId = isTest ? String(req.testSession.id) : null;
+    const targetDb = isTest ? testSandboxManager.getSessionDb(sessionId) : db;
+    if (isTest && !targetDb) {
+        throw new Error('测试沙盒数据库不存在或已失效');
+    }
+
+    const requestedClassId = req?._ignoreRequestedClassId ? null : getRequestedClassIdFromRequest(req);
+    const resolvedContext = resolveTeacherClassContext(targetDb, normalizedUserId, requestedClassId);
+    const baseUsername = req?.user?.username || '班主任';
+    const classContext = resolvedContext
+        ? {
+            classId: resolvedContext.classId,
+            role: resolvedContext.role,
+            permissions: resolvedContext.permissions,
+            operatorLabel: resolvedContext.role === 'collaborator' ? `${baseUsername}（协管）` : baseUsername
+        }
+        : {
+            classId: null,
+            role: 'owner',
+            permissions: { ...OWNER_FULL_PERMISSIONS },
+            operatorLabel: baseUsername
+        };
+
+    if (req && typeof req === 'object') {
+        req.classContext = classContext;
+    }
+
     const operatorContext = {
         operatorType: 'teacher',
         operatorId: String(normalizedUserId),
-        operatorLabel: req?.user?.username || '班主任'
+        operatorLabel: classContext.operatorLabel
     };
 
-    if (req?.testSession?.id) {
-        const sessionId = String(req.testSession.id);
-        const sandboxDb = testSandboxManager.getSessionDb(sessionId);
-        if (!sandboxDb) {
-            throw new Error('测试沙盒数据库不存在或已失效');
-        }
-        return createV2CompatStore({
-            db: sandboxDb,
-            userId: normalizedUserId,
-            mode: 'test',
-            testSessionId: sessionId,
-            eventBus,
-            operatorContext
-        });
-    }
-
     return createV2CompatStore({
-        db,
+        db: targetDb,
         userId: normalizedUserId,
-        mode: 'formal',
-        testSessionId: null,
+        classId: classContext.classId,
+        mode: isTest ? 'test' : 'formal',
+        testSessionId: sessionId,
         eventBus,
         operatorContext
     });
@@ -1272,10 +1294,24 @@ const resolveTestSessionMiddleware = (req, res, next) => {
     req.testSession = null;
     req.effectiveNow = null;
 
+    const attachDataStore = () => {
+        try {
+            req.dataStore = createDataStore(req);
+            return next();
+        } catch (err) {
+            if (err && Number.isInteger(err.status) && err.status >= 400 && err.status < 500) {
+                return res.status(err.status).json({
+                    error: err.message || '无权访问目标班级',
+                    ...(err.code ? { code: err.code } : {})
+                });
+            }
+            return next(err);
+        }
+    };
+
     const rawSessionId = getSingleHeaderValue(req.headers[TEST_SESSION_HEADER]);
     if (!rawSessionId) {
-        req.dataStore = createDataStore(req);
-        return next();
+        return attachDataStore();
     }
 
     const session = normalizeTestSession(selectTestSessionById.get(String(rawSessionId)));
@@ -1321,8 +1357,7 @@ const resolveTestSessionMiddleware = (req, res, next) => {
 
     touchTestSession.run(toSqlDateTime(Date.now() + TEST_SESSION_TTL_MS), session.id);
     req.testSession = session;
-    req.dataStore = createDataStore(req);
-    next();
+    return attachDataStore();
 };
 
 const normalizeTreasureDomain = (domain) => {
@@ -2457,6 +2492,7 @@ const recordOfficerAttendance = ({ store, sessionId = null, items = [], now, ope
 
 app.post(['/api/attendance/check-in', '/api/attendance/checkin'], authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
     const store = getRequestDataStore(req);
+    if (!requireClassPermission(req, res, 'attendanceWrite')) return;
     const studentName = typeof req.body?.studentName === 'string' ? req.body.studentName.trim() : '';
     if (!studentName) {
         return res.status(400).json({ error: '学生姓名不能为空' });
@@ -2464,7 +2500,16 @@ app.post(['/api/attendance/check-in', '/api/attendance/checkin'], authMiddleware
 
     try {
         const now = getRequestNow(req);
-        const result = performStudentCheckIn({ store, studentName, now });
+        const result = performStudentCheckIn({
+            store,
+            studentName,
+            now,
+            operatorContext: {
+                operatorType: 'teacher',
+                operatorId: String(req.user.id),
+                operatorLabel: req.classContext?.operatorLabel || req.user?.username || '班主任'
+            }
+        });
         if (!result.ok) {
             return res.status(result.status || 400).json({
                 error: result.error,
@@ -2492,6 +2537,7 @@ app.post(['/api/attendance/check-in', '/api/attendance/checkin'], authMiddleware
 
 app.post('/api/attendance/maintenance', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
     const store = getRequestDataStore(req);
+    if (!requireClassPermission(req, res, 'attendanceWrite')) return;
     if (!hasMaintenanceAccess(req)) {
         return res.status(403).json({
             error: '当前操作需要维护密码验证',
@@ -2730,6 +2776,9 @@ app.get('/api/data', deviceFirewallForStudentPrivacy, authMiddleware, userMiddle
         data.config = stripLegacyAdminPasswordFromConfig(data.config);
         delete data.attendanceRecords;
         delete data.attendance_records;
+        if (req.classContext?.role === 'collaborator' && !req.classContext?.permissions?.examsRead) {
+            delete data.examArchives;
+        }
 
         res.json(data);
     } catch (err) {
@@ -2776,6 +2825,19 @@ app.post('/api/data', deviceFirewallForStudentPrivacy, authMiddleware, userMiddl
                 code: 'DATA_CONFLICT',
                 serverUpdatedAt: existingUpdatedAt
             });
+        }
+        if (req.classContext?.role === 'collaborator') {
+            const collabCheck = validateCollaboratorDataMutation({
+                store,
+                data,
+                permissions: req.classContext.permissions
+            });
+            if (!collabCheck.ok) {
+                return res.status(collabCheck.status).json({
+                    error: collabCheck.error,
+                    code: collabCheck.code
+                });
+            }
         }
         const isPointResetRequest = incomingMeta.skipAttendancePenaltyReplay === true;
         if ((hasMaintenanceProtectedMutation(store, data) || isPointResetRequest) && !hasMaintenanceAccess(req)) {
@@ -2977,6 +3039,7 @@ app.get('/api/agent/students', authMiddleware, userMiddleware, resolveTestSessio
 // 以原子方式为单名学生增加或扣除积分。该接口不接受整域数据，避免 Agent 误覆盖其他班级数据。
 app.post('/api/agent/points/adjust', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
     const store = getRequestDataStore(req);
+    if (!requireClassPermission(req, res, 'pointsWrite')) return;
     if (!hasMaintenanceAccess(req)) {
         return res.status(403).json({
             error: '当前操作需要维护密码验证',
@@ -3172,6 +3235,7 @@ app.post('/api/agent/points/adjust', authMiddleware, userMiddleware, resolveTest
 
 // 直接校正指定分值，各字段独立设置，不执行加扣分联动。
 app.post('/api/agent/points/set', authMiddleware, userMiddleware, resolveTestSessionMiddleware, (req, res) => {
+    if (!requireClassPermission(req, res, 'pointsWrite')) return;
     if (!hasMaintenanceAccess(req)) {
         return res.status(403).json({ error: '当前操作需要维护密码验证', code: 'MAINTENANCE_AUTH_REQUIRED' });
     }
@@ -3505,6 +3569,34 @@ const stage1Api = registerStage1Routes({
 });
 onSandboxDestroyed = (sid) => stage1Api?.clearSandboxRateLimits?.(sid);
 onSandboxDeletedCookies = (req, res, sid) => stage1Api?.clearSandboxTerminalCookies?.(req, res, sid);
+
+// ==================== V2 Stage 2 协作、校级看板与成长档案 API ====================
+registerStage2Routes({
+    app,
+    db,
+    eventBus,
+    sseHub,
+    testSandboxManager,
+    authMiddleware,
+    adminMiddleware,
+    userMiddleware,
+    resolveTestSessionMiddleware,
+    getRequestDataStore,
+    getRequestNow,
+    studentTerminalAuth: stage1Api
+});
+
+app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    if (err && Number.isInteger(err.status) && err.status >= 400 && err.status < 500) {
+        return res.status(err.status).json({
+            error: err.message || '请求被拒绝',
+            ...(err.code ? { code: err.code } : {})
+        });
+    }
+    console.error('未处理的请求异常:', err);
+    return res.status(500).json({ error: '服务器内部错误' });
+});
 
 // ==================== 启动服务器 ====================
 const recoverSanForAllUsers = (now = new Date()) => {

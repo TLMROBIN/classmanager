@@ -120,6 +120,18 @@ const OFFICIAL_PLUGINS = Object.freeze([
         emits: [],
         subscribes: [],
         defaultEnabled: () => true
+    },
+    {
+        pluginId: 'official.growth-archive',
+        name: '学生成长档案与综评',
+        version: '2.0.0',
+        category: 'archive',
+        kernelCompat: 'cm-plugin/v1',
+        requires: [],
+        permissions: ['roster:read', 'ledger:read'],
+        emits: [],
+        subscribes: [],
+        defaultEnabled: () => true
     }
 ]);
 

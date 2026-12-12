@@ -994,7 +994,8 @@ const INITIAL_TREASURES = [
         useEffect(() => {
             if (activeTab !== 'terminals' || terminalsModuleStatus === 'ready' || terminalsModuleStatus === 'loading') return;
             setTerminalsModuleStatus('loading');
-            loadScriptOnce('teacher/terminals-module.js')
+            loadScriptOnce('teacher/stage2-panels.js')
+                .then(() => loadScriptOnce('teacher/terminals-module.js'))
                 .then(() => {
                     if (typeof window.createTerminalsView === 'function') {
                         getTerminalsView();

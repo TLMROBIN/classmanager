@@ -21,7 +21,11 @@
             { id: 'roles', label: '班委与权限' },
             { id: 'ledger', label: '审批与纠错' },
             { id: 'students', label: '学生账号/PIN' },
-            { id: 'messages', label: '留言与悄悄话' }
+            { id: 'messages', label: '留言与悄悄话' },
+            { id: 'collab', label: '多师协作与升转班' },
+            { id: 'taxonomy', label: '口径与综评映射' },
+            { id: 'growth', label: '学生成长档案' },
+            { id: 'school', label: '校级只读看板' }
         ];
 
         const SLIDE_LABELS = {
@@ -51,6 +55,7 @@
 
         const buildHeaders = (extraHeaders) => ({
             ...(typeof window.__getAuthHeaders__ === 'function' ? window.__getAuthHeaders__() : {}),
+            ...(typeof window.__getActiveClassHeaders__ === 'function' ? window.__getActiveClassHeaders__() : {}),
             ...(typeof getTestRequestHeaders === 'function' ? getTestRequestHeaders() : {}),
             ...(extraHeaders || {})
         });
@@ -696,6 +701,22 @@
             blockedBatchIds.forEach((bid) => {
                 delete batchCounts[bid];
             });
+
+            const Stage2Panels = React.useMemo(() => {
+                if (typeof window.createStage2TeacherPanels !== 'function') return null;
+                return window.createStage2TeacherPanels({
+                    h,
+                    useState,
+                    useEffect,
+                    useCallback,
+                    apiRequest,
+                    buildHeaders,
+                    showToast,
+                    refreshParentClassData,
+                    testMode,
+                    testSessionId
+                });
+            }, [apiRequest, showToast, refreshParentClassData]);
 
             return h("div", { className: "space-y-6" },
                 // 顶部概览与子标签导航
@@ -1700,7 +1721,9 @@
                                 )
                             )
                     )
-                )
+                ),
+
+                Stage2Panels && h(Stage2Panels, { subTab, testMode, testSessionId })
             );
         };
     };

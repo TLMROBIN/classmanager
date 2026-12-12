@@ -464,14 +464,21 @@
 
                 const readRevision = lastLocalSaveRef.current.revision;
                 try {
+                    const activeClassHeaders = typeof window.__getActiveClassHeaders__ === 'function'
+                        ? window.__getActiveClassHeaders__()
+                        : {};
                     const res = await fetch(apiUrl, {
                         headers: {
                             ...window.__getAuthHeaders__(),
+                            ...activeClassHeaders,
                             ...getTestRequestHeaders()
                         }
                     });
                     const { data, text } = await parseApiResponse(res);
                     if (window.__handleAuthError__(res)) return { skipped: true, reason: 'auth' };
+                    if (res.status === 403 && data?.code === 'CLASS_ACCESS_DENIED' && typeof window.__setActiveClassId__ === 'function') {
+                        window.__setActiveClassId__('');
+                    }
                     if (handleTestSessionApiError(res, data)) {
                         return { skipped: true, reason: 'test-session-invalid' };
                     }
@@ -544,11 +551,15 @@
                     throw new Error('SERVER_UNAVAILABLE');
                 }
                 try {
+                    const activeClassHeaders = typeof window.__getActiveClassHeaders__ === 'function'
+                        ? window.__getActiveClassHeaders__()
+                        : {};
                     const res = await fetch(apiUrl, {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
                             ...window.__getAuthHeaders__(),
+                            ...activeClassHeaders,
                             ...getTestRequestHeaders(),
                             ...getAdminAuthHeaders()
                         },
@@ -556,6 +567,9 @@
                     });
                     const { data } = await parseApiResponse(res);
                     if (window.__handleAuthError__(res)) return null;
+                    if (res.status === 403 && data?.code === 'CLASS_ACCESS_DENIED' && typeof window.__setActiveClassId__ === 'function') {
+                        window.__setActiveClassId__('');
+                    }
                     if (handleTestSessionApiError(res, data)) {
                         throw new Error(data?.code || 'TEST_SESSION_INVALID');
                     }

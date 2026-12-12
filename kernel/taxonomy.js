@@ -22,6 +22,14 @@ const STANDARD_ATTENDANCE_STATUSES = Object.freeze([
     'leave'
 ]);
 
+const STANDARD_COMP_EVAL_DIMENSIONS = Object.freeze([
+    '思想品德',
+    '学业水平',
+    '身心健康',
+    '艺术素养',
+    '社会实践'
+]);
+
 const DEFAULT_COMP_EVAL_MAPPING = Object.freeze({
     学业: '学业水平',
     纪律: '思想品德',
@@ -34,6 +42,7 @@ const DEFAULT_COMP_EVAL_MAPPING = Object.freeze({
 
 const STANDARD_CATEGORY_SET = new Set(STANDARD_POINT_CATEGORIES);
 const STANDARD_SCENE_SET = new Set(STANDARD_POINT_SCENES);
+const COMP_EVAL_DIMENSION_SET = new Set(STANDARD_COMP_EVAL_DIMENSIONS);
 
 const CATEGORY_ALIAS_MAP = Object.freeze({
     学习: '学业',
@@ -127,12 +136,130 @@ const normalizeStandardScene = (rawScene) => {
 
 const isValidStandardCategory = (value) => STANDARD_CATEGORY_SET.has(String(value || '').trim());
 
+const isValidCompEvalDimension = (value) => COMP_EVAL_DIMENSION_SET.has(String(value || '').trim());
+
+const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+const normalizeCompEvalMapping = (raw, fallback = DEFAULT_COMP_EVAL_MAPPING) => {
+    const base = isPlainObject(fallback) ? fallback : DEFAULT_COMP_EVAL_MAPPING;
+    const normalizedBase = {};
+    for (const category of STANDARD_POINT_CATEGORIES) {
+        const candidate = typeof base[category] === 'string' ? base[category].trim() : '';
+        normalizedBase[category] = COMP_EVAL_DIMENSION_SET.has(candidate)
+            ? candidate
+            : DEFAULT_COMP_EVAL_MAPPING[category];
+    }
+
+    if (!isPlainObject(raw)) {
+        return normalizedBase;
+    }
+
+    const result = {};
+    for (const category of STANDARD_POINT_CATEGORIES) {
+        const candidate = typeof raw[category] === 'string' ? raw[category].trim() : '';
+        result[category] = COMP_EVAL_DIMENSION_SET.has(candidate)
+            ? candidate
+            : normalizedBase[category];
+    }
+    return result;
+};
+
+const normalizeCustomSubCategories = (raw) => {
+    const normalized = {};
+    const addEntry = (rawName, rawConfig) => {
+        const name = typeof rawName === 'string' ? rawName.trim().slice(0, 32) : '';
+        if (!name || Object.keys(normalized).length >= 100) return;
+
+        let rawCategory = '';
+        let rawDimension = '';
+        if (typeof rawConfig === 'string') {
+            rawCategory = rawConfig;
+        } else if (isPlainObject(rawConfig)) {
+            rawCategory = rawConfig.category ?? '';
+            rawDimension = rawConfig.compEvalDimension ?? rawConfig.dimension ?? '';
+        }
+
+        const cleanCat = typeof rawCategory === 'string' ? rawCategory.trim() : '';
+        const category = STANDARD_CATEGORY_SET.has(cleanCat)
+            ? cleanCat
+            : normalizeStandardCategory(cleanCat).category;
+        const cleanDim = typeof rawDimension === 'string' ? rawDimension.trim() : '';
+        const compEvalDimension = COMP_EVAL_DIMENSION_SET.has(cleanDim) ? cleanDim : null;
+
+        normalized[name] = {
+            category,
+            compEvalDimension
+        };
+    };
+
+    if (Array.isArray(raw)) {
+        for (const item of raw) {
+            if (!isPlainObject(item)) continue;
+            addEntry(item.name || item.subCategory || item.label, item);
+        }
+        return normalized;
+    }
+
+    if (isPlainObject(raw)) {
+        for (const [key, val] of Object.entries(raw)) {
+            addEntry(key, val);
+        }
+    }
+
+    return normalized;
+};
+
+const resolveEffectiveCompEvalMapping = ({ classConfig = null, schoolSettings = null } = {}) => {
+    const schoolMapping = normalizeCompEvalMapping(
+        schoolSettings?.compEvalMapping,
+        DEFAULT_COMP_EVAL_MAPPING
+    );
+    const classOverride = classConfig?.systemConfig?.compEvalMapping;
+    if (isPlainObject(classOverride) && Object.keys(classOverride).length > 0) {
+        return normalizeCompEvalMapping(classOverride, schoolMapping);
+    }
+    return schoolMapping;
+};
+
+const resolveLedgerCompEvalDimension = ({
+    category,
+    subCategory = null,
+    mapping = DEFAULT_COMP_EVAL_MAPPING,
+    customSubCategories = null
+} = {}) => {
+    const normalizedMapping = normalizeCompEvalMapping(mapping, DEFAULT_COMP_EVAL_MAPPING);
+    const cleanSub = typeof subCategory === 'string' ? subCategory.trim() : '';
+    const subMap = isPlainObject(customSubCategories) ? customSubCategories : null;
+
+    if (cleanSub && subMap && isPlainObject(subMap[cleanSub])) {
+        const subRule = subMap[cleanSub];
+        if (subRule.compEvalDimension && COMP_EVAL_DIMENSION_SET.has(subRule.compEvalDimension)) {
+            return subRule.compEvalDimension;
+        }
+        if (subRule.category && STANDARD_CATEGORY_SET.has(subRule.category)) {
+            return normalizedMapping[subRule.category] || DEFAULT_COMP_EVAL_MAPPING[subRule.category] || '思想品德';
+        }
+    }
+
+    const cleanCat = typeof category === 'string' ? category.trim() : '';
+    const resolvedCat = STANDARD_CATEGORY_SET.has(cleanCat)
+        ? cleanCat
+        : normalizeStandardCategory(cleanCat).category;
+    return normalizedMapping[resolvedCat] || DEFAULT_COMP_EVAL_MAPPING[resolvedCat] || '思想品德';
+};
+
 module.exports = {
     STANDARD_POINT_CATEGORIES,
     STANDARD_POINT_SCENES,
     STANDARD_ATTENDANCE_STATUSES,
+    STANDARD_COMP_EVAL_DIMENSIONS,
     DEFAULT_COMP_EVAL_MAPPING,
     normalizeStandardCategory,
     normalizeStandardScene,
-    isValidStandardCategory
+    isValidStandardCategory,
+    isValidCompEvalDimension,
+    normalizeCompEvalMapping,
+    normalizeCustomSubCategories,
+    resolveEffectiveCompEvalMapping,
+    resolveLedgerCompEvalDimension
 };
