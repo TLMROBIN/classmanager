@@ -119,7 +119,7 @@
 
         if (res.status === 403) {
             alert('当前账户没有管理员权限');
-            window.location.replace('/');
+            window.location.replace(typeof window.__cmUrl__ === 'function' ? window.__cmUrl__('/') : '/');
             return null;
         }
 
@@ -1060,13 +1060,13 @@
         try {
             const user = await window.__verifySession__();
             if (!user) {
-                window.location.replace('/login.html');
+                window.location.replace(typeof window.__cmUrl__ === 'function' ? window.__cmUrl__('/login.html') : '/login.html');
                 return;
             }
 
             if (user.role !== 'admin') {
                 alert('当前账户没有管理员权限');
-                window.location.replace('/');
+                window.location.replace(typeof window.__cmUrl__ === 'function' ? window.__cmUrl__('/') : '/');
                 return;
             }
 

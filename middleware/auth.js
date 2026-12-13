@@ -11,9 +11,10 @@ if (!JWT_SECRET) {
     throw new Error('缺少 JWT_SECRET 环境变量，服务拒绝启动');
 }
 
-const generateToken = (user) => {
+const generateToken = (user, options = {}) => {
+    const authSource = options?.authSource === 'campus_sso' ? 'campus_sso' : 'local';
     return jwt.sign(
-        { type: 'access', id: user.id, username: user.username, role: user.role },
+        { type: 'access', id: user.id, username: user.username, role: user.role, authSource },
         JWT_SECRET,
         { expiresIn: JWT_EXPIRES_IN }
     );
@@ -143,6 +144,7 @@ const createAuthMiddleware = ({ findUserById }) => {
         }
 
         req.authToken = decoded;
+        req.authSource = decoded.authSource === 'campus_sso' ? 'campus_sso' : 'local';
         req.user = user;
         next();
     };

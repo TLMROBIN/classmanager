@@ -666,7 +666,7 @@
                             h('h1', { className: 'text-2xl font-bold text-gray-800' }, '学生平板端'),
                             h('p', { className: 'text-sm text-gray-500 mt-0.5' }, classesInfo.schoolName ? `${classesInfo.schoolName} · 个人成长与班委工作台` : '个人成长账单与班级空间')
                         ),
-                        h('a', { href: '/login.html', className: 'text-sm text-blue-600 hover:underline' }, '教师登录')
+                        h('a', { href: typeof window.__cmUrl__ === 'function' ? window.__cmUrl__('/login.html') : '/login.html', className: 'text-sm text-blue-600 hover:underline' }, '教师登录')
                     ),
                     loginNotice && h('div', { className: 'p-4 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-sm' }, loginNotice),
                     loginError && h('div', { className: 'p-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm' }, loginError),
@@ -676,7 +676,7 @@
                             h('div', { className: 'text-xs text-blue-700 mt-0.5' }, '已认证校园账号可直接识别班级并进入')
                         ),
                         h('a', {
-                            href: '/api/auth/sso/start?role=student',
+                            href: typeof window.__cmUrl__ === 'function' ? window.__cmUrl__('/api/auth/sso/start?role=student') : '/api/auth/sso/start?role=student',
                             className: 'min-h-[44px] inline-flex items-center justify-center px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold'
                         }, '统一认证登录')
                     ),
@@ -761,6 +761,9 @@
                     h('div', { className: 'flex items-center gap-2.5' },
                         h('span', { className: 'text-lg font-bold text-gray-800' }, student.name),
                         h('span', { className: 'text-sm text-gray-500' }, cls.title),
+                        me.session?.authMethod === 'campus_sso' && h('span', {
+                            className: 'px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-medium'
+                        }, '校园中台'),
                         cls.tabletSessionMode === 'shared_5m' && h('span', { className: 'px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-mono text-xs' },
                             `公用平板 ${Math.floor(sharedSecLeft / 60)}:${String(sharedSecLeft % 60).padStart(2, '0')} 后自动退出`
                         )
@@ -786,7 +789,7 @@
             ),
 
             // Must-change-PIN alert banner
-            student.mustChangePin && h('div', { className: 'max-w-5xl mx-auto px-4 mt-4' },
+            mustRotatePin && h('div', { className: 'max-w-5xl mx-auto px-4 mt-4' },
                 h('div', { className: 'p-4 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3' },
                     h('span', { className: 'text-sm text-amber-900 font-medium' }, mustRotatePin
                         ? '首次使用初始 PIN 码登录，请先修改个人 PIN 后再查看成绩、悄悄话、藏宝阁或进行班委操作。'

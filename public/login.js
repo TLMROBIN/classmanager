@@ -15,12 +15,18 @@
     let registrationAllowed = true;
 
     try {
+        const sp = new URLSearchParams(window.location.search || '');
+        const hasCampusLogout = sp.get('campus_logout') === '1';
         const hasPendingAttendance = Boolean(sessionStorage.getItem('classmanager:pending-attendance'));
         const hasExpiredSession = Boolean(sessionStorage.getItem('classmanager:auth-expired'));
-        if (attendanceResumeNotice && (hasPendingAttendance || hasExpiredSession)) {
-            attendanceResumeNotice.textContent = hasPendingAttendance
-                ? '登录状态已失效。重新登录后，系统会保留刚才的考勤对象，供你确认后重试。'
-                : '登录状态已失效，请重新登录。此前未完成的操作没有写入。';
+        if (attendanceResumeNotice && (hasCampusLogout || hasPendingAttendance || hasExpiredSession)) {
+            if (hasCampusLogout) {
+                attendanceResumeNotice.textContent = '已退出当前校园中台会话，如需重新进入请从学校中控平台打开班级管理系统。';
+            } else {
+                attendanceResumeNotice.textContent = hasPendingAttendance
+                    ? '登录状态已失效。重新登录后，系统会保留刚才的考勤对象，供你确认后重试。'
+                    : '登录状态已失效，请重新登录。此前未完成的操作没有写入。';
+            }
             attendanceResumeNotice.classList.remove('hidden');
         }
     } catch (_) {
@@ -371,6 +377,9 @@
                 if (ssoHeading) ssoHeading.textContent = `${data.schoolName ? `${data.schoolName} · ` : ''}${label}`;
                 if (data.ssoHasExternalUrl && ssoExternalButton) {
                     ssoExternalButton.textContent = `前往 ${label} 登录`;
+                    if (typeof window.__cmUrl__ === 'function') {
+                        ssoExternalButton.setAttribute('href', window.__cmUrl__('/api/auth/sso/start?role=teacher'));
+                    }
                     ssoExternalButton.classList.remove('hidden');
                 }
                 if (ssoTokenPanel) {

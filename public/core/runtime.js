@@ -186,7 +186,7 @@
                 return;
             }
             const script = document.createElement('script');
-            script.src = src;
+            script.src = typeof window.__cmAssetUrl__ === 'function' ? window.__cmAssetUrl__(src) : src;
             script.async = true;
             script.dataset.src = src;
             script.onload = resolve;

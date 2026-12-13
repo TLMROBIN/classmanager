@@ -767,8 +767,8 @@
                         }, pairBusy ? '正在绑定...' : '确认绑定本机')
                     ),
                     h('div', { className: 'pt-2 border-t border-gray-100 flex justify-between text-xs text-gray-400' },
-                        h('a', { href: '/login.html', className: 'hover:text-blue-600' }, '教师端登录'),
-                        h('a', { href: '/student', className: 'hover:text-blue-600' }, '学生平板端')
+                        h('a', { href: typeof window.__cmUrl__ === 'function' ? window.__cmUrl__('/login.html') : '/login.html', className: 'hover:text-blue-600' }, '教师端登录'),
+                        h('a', { href: typeof window.__cmUrl__ === 'function' ? window.__cmUrl__('/student') : '/student', className: 'hover:text-blue-600' }, '学生平板端')
                     )
                 )
             );

@@ -296,7 +296,7 @@
                     window.__clearAuthAndRedirect__();
                     return;
                 }
-                window.location.assign('/login.html');
+                window.location.assign(typeof window.__cmUrl__ === 'function' ? window.__cmUrl__('/login.html') : '/login.html');
             };
 
             const handlePostTeacherMsg = () => {

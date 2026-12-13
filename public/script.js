@@ -859,7 +859,8 @@ const INITIAL_TREASURES = [
         const petFeatureEnabled = getSystemConfig(config).enabledFeatures?.pet === true;
         const loadWeeklyReportHelperScript = useCallback(async (src) => {
             try {
-                const res = await fetch(src, { method: 'HEAD', cache: 'no-store' });
+                const resolvedSrc = typeof window.__cmAssetUrl__ === 'function' ? window.__cmAssetUrl__(src) : src;
+                const res = await fetch(resolvedSrc, { method: 'HEAD', cache: 'no-store' });
                 if (!res.ok) return false;
             } catch (_) {
                 return false;

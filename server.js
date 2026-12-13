@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
+const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const Database = require('better-sqlite3');
@@ -10,6 +11,7 @@ const { applyBankruptcyLiquidation, clearExpiredLiquidatedTreasures } = require(
 const {
     generateToken,
     generateMaintenanceToken,
+    verifyToken,
     verifyMaintenanceToken,
     createAuthMiddleware,
     ACCESS_TOKEN_COOKIE_NAME,
@@ -41,7 +43,21 @@ const {
     requireClassPermission,
     validateCollaboratorDataMutation
 } = require('./kernel/stage2-collab');
-const { deviceFirewallForStudentPrivacy } = require('./kernel/terminal-auth');
+const {
+    deviceFirewallForStudentPrivacy,
+    parseCookies,
+    STUDENT_TOKEN_COOKIE_NAME,
+    STUDENT_SHARED_IDLE_MS,
+    hashToken
+} = require('./kernel/terminal-auth');
+const {
+    getConfiguredBasePath,
+    getRequestBasePath,
+    withBasePath,
+    getCookiePath,
+    renderHtmlWithBasePath
+} = require('./utils/base-path');
+const { registerCampusSsoRoutes } = require('./kernel/campus-sso-routes');
 
 const app = express();
 const PORT = process.env.PORT || 3002;
@@ -132,6 +148,7 @@ const DATA_DOMAIN_RULES = Object.freeze({
     __meta: { kind: 'object', maxBytes: 32 * KB }
 });
 const ALLOWED_DATA_KEYS = new Set(Object.keys(DATA_DOMAIN_RULES));
+const CONFIGURED_BASE_PATH = getConfiguredBasePath();
 // Dev-only allowance so Impeccable live mode can load.
 const __impeccableLiveDev =
     process.env.NODE_ENV === 'development' ? ' http://localhost:8400' : '';
@@ -148,7 +165,7 @@ const CSP_POLICY = [
     "form-action 'self'",
     "manifest-src 'self'",
     "worker-src 'self' blob:",
-    `report-uri ${CSP_REPORT_URI}`
+    `report-uri ${CONFIGURED_BASE_PATH}${CSP_REPORT_URI}`
 ].join('; ');
 
 const selectAccessAuthUserById = db.prepare('SELECT id, username, email, role, created_at FROM users WHERE id = ?');
@@ -241,7 +258,7 @@ const buildAuthCookieOptions = (req) => ({
     httpOnly: true,
     sameSite: 'lax',
     secure: shouldUseSecureAuthCookie(req),
-    path: '/',
+    path: getCookiePath(req),
     maxAge: ACCESS_TOKEN_TTL_MS
 });
 const setAccessAuthCookie = (req, res, token) => {
@@ -252,7 +269,7 @@ const clearAccessAuthCookie = (req, res) => {
         httpOnly: true,
         sameSite: 'lax',
         secure: shouldUseSecureAuthCookie(req),
-        path: '/'
+        path: getCookiePath(req)
     });
 };
 const serializeAuthUser = (user) => ({
@@ -1848,6 +1865,21 @@ app.use((req, res, next) => {
     res.setHeader('Content-Security-Policy', CSP_POLICY);
     next();
 });
+if (CONFIGURED_BASE_PATH) {
+    app.use((req, res, next) => {
+        const rawUrl = req.url || '/';
+        const qIdx = rawUrl.indexOf('?');
+        const pathname = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+        const search = qIdx >= 0 ? rawUrl.slice(qIdx) : '';
+        if (pathname === CONFIGURED_BASE_PATH) {
+            return res.redirect(302, `${CONFIGURED_BASE_PATH}/${search}`);
+        }
+        if (pathname.startsWith(`${CONFIGURED_BASE_PATH}/`)) {
+            req.url = `${pathname.slice(CONFIGURED_BASE_PATH.length) || '/'}${search}`;
+        }
+        return next();
+    });
+}
 app.use(express.json({ limit: REQUEST_BODY_LIMIT }));
 app.use(express.urlencoded({ extended: true, limit: REQUEST_BODY_LIMIT }));
 
@@ -1882,6 +1914,63 @@ app.post(
         res.status(204).end();
     }
 );
+
+const sendNoStoreHtml = (fileName) => (req, res) => {
+    const html = fs.readFileSync(path.join(__dirname, 'public', fileName), 'utf8');
+    const rendered = renderHtmlWithBasePath(html, getRequestBasePath(req));
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(rendered);
+};
+
+const hasValidAccessSession = (req, cookies) => {
+    const bearer = typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7).trim()
+        : '';
+    const token = bearer || cookies[ACCESS_TOKEN_COOKIE_NAME];
+    if (!token) return false;
+    const decoded = verifyToken(token);
+    if (!decoded) return false;
+    return Boolean(selectAccessAuthUserById.get(Number(decoded.id)));
+};
+
+const hasValidActiveStudentSession = (cookies) => {
+    const rawStudentToken = typeof cookies[STUDENT_TOKEN_COOKIE_NAME] === 'string'
+        ? cookies[STUDENT_TOKEN_COOKIE_NAME].trim()
+        : '';
+    if (!rawStudentToken) return false;
+    const row = db.prepare(`
+        SELECT ss.session_mode, ss.last_seen_at_ms, ss.expires_at_ms, ss.revoked_at_ms, ce.status AS enrollment_status, c.tablet_session_mode
+        FROM student_sessions ss
+        INNER JOIN class_enrollments ce ON ce.id = ss.enrollment_id
+        INNER JOIN classes c ON c.id = ss.class_id
+        WHERE ss.token_hash = ?
+        LIMIT 1
+    `).get(hashToken(rawStudentToken));
+    if (!row || row.revoked_at_ms != null || row.enrollment_status !== 'active') return false;
+    const nowMs = Date.now();
+    if (nowMs > Number(row.expires_at_ms || 0)) return false;
+    const effectiveMode = row.tablet_session_mode === 'shared_5m' || row.session_mode === 'shared_5m'
+        ? 'shared_5m'
+        : 'personal';
+    if (effectiveMode === 'shared_5m' && (nowMs - Number(row.last_seen_at_ms || 0)) > STUDENT_SHARED_IDLE_MS) {
+        return false;
+    }
+    return true;
+};
+
+app.get('/', (req, res) => {
+    if (!req.headers['x-test-session'] && !req.query?.testSession) {
+        const cookies = parseCookies(req.headers.cookie);
+        if (!hasValidAccessSession(req, cookies) && hasValidActiveStudentSession(cookies)) {
+            return res.redirect(302, withBasePath(req, '/student'));
+        }
+    }
+    return sendNoStoreHtml('index.html')(req, res);
+});
+app.get('/index.html', sendNoStoreHtml('index.html'));
+app.get('/login.html', sendNoStoreHtml('login.html'));
+app.get('/admin.html', sendNoStoreHtml('admin.html'));
 
 registerStage1HtmlRoutes({ app, publicDir: path.join(__dirname, 'public') });
 
@@ -1972,6 +2061,7 @@ app.get('/api/auth/verify', authMiddleware, (req, res) => {
     res.json({ 
         success: true,
         user: { id: req.user.id, username: req.user.username, email: req.user.email, role: req.user.role },
+        authSource: req.authSource || 'local',
         runtime: getServerRuntimeInfo()
     });
 });
@@ -3687,6 +3777,17 @@ registerStage4Routes({
     getRequestDataStore,
     getRequestNow,
     studentTerminalAuth: stage1Api
+});
+
+registerCampusSsoRoutes({
+    app,
+    db,
+    generateToken,
+    setAccessAuthCookie,
+    clearAccessAuthCookie,
+    shouldUseSecureAuthCookie,
+    studentTerminalAuth: stage1Api,
+    ensureClassForUser
 });
 
 app.use((err, req, res, next) => {

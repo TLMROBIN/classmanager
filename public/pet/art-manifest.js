@@ -1,5 +1,5 @@
 (function() {
-    const PET_ART_SRC = Object.freeze({
+    const RAW_PET_ART_SRC = {
         egg: '/pet/assets/egg/dragon-egg-shell.svg',
         dragon_neon: '/pet/assets/pets/dragon-neon-main.webp',
         cyber_cat: '/pet/assets/pets/cyber-cat-main.webp',
@@ -14,7 +14,17 @@
         sonic_beast: '/pet/assets/pets/sonic-beast-main.webp',
         electric_cat: '/pet/assets/pets/electric-cat-main.webp',
         majestic_dragon: '/pet/assets/pets/majestic-dragon-main.webp'
-    });
+    };
+    const PET_ART_SRC = Object.freeze(
+        Object.fromEntries(
+            Object.entries(RAW_PET_ART_SRC).map(([k, v]) => [
+                k,
+                (typeof window !== 'undefined' && typeof window.__cmUrl__ === 'function')
+                    ? window.__cmUrl__(v)
+                    : v
+            ])
+        )
+    );
 
     const FAMILY_FALLBACK_ART = Object.freeze({
         '萌系': 'cyber_cat',

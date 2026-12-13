@@ -47,7 +47,7 @@
 
     const loadScript = (src) => new Promise((resolve, reject) => {
         const script = document.createElement('script');
-        script.src = src;
+        script.src = typeof window.__cmUrl__ === 'function' ? window.__cmUrl__(src) : src;
         script.onload = () => resolve();
         script.onerror = () => reject(new Error(`加载脚本失败: ${src}`));
         document.body.appendChild(script);
@@ -67,12 +67,12 @@
             const user = await window.__verifySession__();
 
             if (!user) {
-                window.location.replace('/login.html');
+                window.location.replace(typeof window.__cmUrl__ === 'function' ? window.__cmUrl__('/login.html') : '/login.html');
                 return;
             }
 
             if (user.role !== 'user') {
-                window.location.replace('/admin.html');
+                window.location.replace(typeof window.__cmUrl__ === 'function' ? window.__cmUrl__('/admin.html') : '/admin.html');
                 return;
             }
 

@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { hashPassword, verifyPassword } = require('../utils/password');
 const { getDeploymentSettings } = require('./auth-adapter');
+const { getCookiePath } = require('../utils/base-path');
 
 const KIOSK_TOKEN_COOKIE_NAME = 'cm_kiosk_token';
 const STUDENT_TOKEN_COOKIE_NAME = 'cm_student_token';
@@ -403,7 +404,7 @@ const createTerminalAuthHelpers = ({
             httpOnly: true,
             sameSite: 'lax',
             secure: shouldUseSecureAuthCookie(req),
-            path: '/',
+            path: getCookiePath(req),
             maxAge: testSessionId ? 12 * 60 * 60 * 1000 : KIOSK_TOKEN_TTL_MS
         });
     };
@@ -417,7 +418,7 @@ const createTerminalAuthHelpers = ({
             httpOnly: true,
             sameSite: 'lax',
             secure: shouldUseSecureAuthCookie(req),
-            path: '/'
+            path: getCookiePath(req)
         });
     };
 
@@ -428,7 +429,7 @@ const createTerminalAuthHelpers = ({
             httpOnly: true,
             sameSite: 'lax',
             secure: shouldUseSecureAuthCookie(req),
-            path: '/'
+            path: getCookiePath(req)
         };
         if (sessionMode !== 'shared_5m') {
             options.maxAge = testSessionId ? 12 * 60 * 60 * 1000 : STUDENT_PERSONAL_TTL_MS;
@@ -445,7 +446,7 @@ const createTerminalAuthHelpers = ({
             httpOnly: true,
             sameSite: 'lax',
             secure: shouldUseSecureAuthCookie(req),
-            path: '/'
+            path: getCookiePath(req)
         });
     };
 
@@ -461,7 +462,7 @@ const createTerminalAuthHelpers = ({
             httpOnly: true,
             sameSite: 'lax',
             secure: shouldUseSecureAuthCookie(req),
-            path: '/',
+            path: getCookiePath(req),
             maxAge: 10 * 60 * 1000
         });
     };
@@ -471,7 +472,7 @@ const createTerminalAuthHelpers = ({
             httpOnly: true,
             sameSite: 'lax',
             secure: shouldUseSecureAuthCookie(req),
-            path: '/'
+            path: getCookiePath(req)
         });
     };
 
@@ -811,7 +812,9 @@ const createTerminalAuthHelpers = ({
         nowMs = Date.now()
     }) => {
         const normalizedMode = sessionMode === 'shared_5m' ? 'shared_5m' : 'personal';
-        const normalizedAuthMethod = authMethod === 'sso' ? 'sso' : 'pin';
+        const normalizedAuthMethod = authMethod === 'campus_sso'
+            ? 'campus_sso'
+            : (authMethod === 'sso' ? 'sso' : 'pin');
         const ttlMs = normalizedMode === 'shared_5m' ? STUDENT_SHARED_HARD_TTL_MS : STUDENT_PERSONAL_TTL_MS;
         const expiresAtMs = nowMs + ttlMs;
         const sessionId = `sts_${crypto.randomBytes(12).toString('hex')}`;
@@ -940,7 +943,7 @@ const createTerminalAuthHelpers = ({
         req.studentSession = {
             id: row.session_id,
             sessionMode: effectiveMode,
-            authMethod: row.auth_method === 'sso' ? 'sso' : 'pin',
+            authMethod: row.auth_method === 'campus_sso' ? 'campus_sso' : (row.auth_method === 'sso' ? 'sso' : 'pin'),
             lastSeenAtMs: nowMs,
             expiresAtMs: Number(row.expires_at_ms),
             idleTimeoutMs: effectiveMode === 'shared_5m' ? STUDENT_SHARED_IDLE_MS : null

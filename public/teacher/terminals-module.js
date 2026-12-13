@@ -677,13 +677,14 @@
             const activeTestQuery = testMode && testSessionId
                 ? `testSession=${encodeURIComponent(testSessionId)}`
                 : '';
+            const toUrl = (p) => (typeof window.__cmUrl__ === 'function' ? window.__cmUrl__(p) : p);
             const studentHref = (() => {
                 const params = [];
                 if (terminalSettings?.classId) params.push(`classId=${encodeURIComponent(terminalSettings.classId)}`);
                 if (activeTestQuery) params.push(activeTestQuery);
-                return params.length > 0 ? `/student?${params.join('&')}` : '/student';
+                return toUrl(params.length > 0 ? `/student?${params.join('&')}` : '/student');
             })();
-            const kioskHref = activeTestQuery ? `/kiosk?${activeTestQuery}` : '/kiosk';
+            const kioskHref = toUrl(activeTestQuery ? `/kiosk?${activeTestQuery}` : '/kiosk');
             const studentUrl = `${window.location.origin}${studentHref}`;
             const kioskUrl = `${window.location.origin}${kioskHref}`;
 

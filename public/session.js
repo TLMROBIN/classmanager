@@ -1,10 +1,12 @@
 (function () {
-    const LOGIN_URL = '/login.html';
-    const ADMIN_URL = '/admin.html';
-    const USER_HOME_URL = '/';
+    const toUrl = (p) => (typeof window.__cmUrl__ === 'function' ? window.__cmUrl__(p) : p);
+    const LOGIN_URL = toUrl('/login.html');
+    const ADMIN_URL = toUrl('/admin.html');
+    const USER_HOME_URL = toUrl('/');
     const ACTIVE_CLASS_STORAGE_KEY = 'cm_active_class_id';
 
     let currentUser = null;
+    let currentAuthSource = 'local';
     let serverRuntime = null;
 
     const safeRemoveItem = (storage, key) => {
@@ -17,6 +19,7 @@
 
     const clearAuthArtifacts = () => {
         currentUser = null;
+        currentAuthSource = 'local';
         serverRuntime = null;
         safeRemoveItem(localStorage, 'token');
         safeRemoveItem(localStorage, 'user');
@@ -58,6 +61,7 @@
 
         if (res.ok && data && data.success && data.user) {
             currentUser = data.user;
+            currentAuthSource = data.authSource === 'campus_sso' ? 'campus_sso' : 'local';
             serverRuntime = data.runtime && typeof data.runtime === 'object' ? data.runtime : null;
             safeRemoveItem(localStorage, 'token');
             safeRemoveItem(localStorage, 'user');
@@ -65,6 +69,7 @@
         }
 
         currentUser = null;
+        currentAuthSource = 'local';
         serverRuntime = null;
 
         if (res.status === 401 || res.status === 404) {
@@ -119,6 +124,10 @@
         return serverRuntime;
     };
 
+    window.__getAuthSource__ = function () {
+        return currentAuthSource;
+    };
+
     window.__isAdmin__ = function () {
         return currentUser && currentUser.role === 'admin';
     };
@@ -156,6 +165,7 @@
     };
 
     window.__logout__ = async function () {
+        const wasCampusSso = currentAuthSource === 'campus_sso';
         try {
             await fetch('/api/auth/logout', {
                 method: 'POST',
@@ -165,7 +175,7 @@
             console.error('登出请求失败:', error);
         } finally {
             clearAuthArtifacts();
-            window.location.replace(LOGIN_URL);
+            window.location.replace(wasCampusSso ? toUrl('/login.html?campus_logout=1') : LOGIN_URL);
         }
     };
 

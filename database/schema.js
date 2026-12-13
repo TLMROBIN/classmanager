@@ -454,6 +454,34 @@ const V2_SCHEMA_SQL = `
     );
 
     CREATE INDEX IF NOT EXISTS idx_plugin_market_submissions_status ON plugin_market_submissions(status, created_at_ms DESC);
+
+    CREATE TABLE IF NOT EXISTS campus_accounts (
+        id TEXT PRIMARY KEY,
+        school_id TEXT NOT NULL,
+        external_id TEXT,
+        number TEXT NOT NULL,
+        role TEXT NOT NULL,
+        local_user_id INTEGER,
+        student_account_id TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (school_id, external_id),
+        UNIQUE (school_id, role, number),
+        FOREIGN KEY (local_user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (student_account_id) REFERENCES student_accounts(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_campus_accounts_user ON campus_accounts(school_id, local_user_id);
+    CREATE INDEX IF NOT EXISTS idx_campus_accounts_student ON campus_accounts(school_id, student_account_id);
+
+    CREATE TABLE IF NOT EXISTS campus_login_attempts (
+        ticket_hash TEXT PRIMARY KEY,
+        identity_json TEXT NOT NULL,
+        expires_at_ms INTEGER NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_campus_login_attempts_exp ON campus_login_attempts(expires_at_ms);
 `;
 
 const SCHEMA_SQL = `${LEGACY_SCHEMA_SQL}\n${V2_SCHEMA_SQL}`;
@@ -483,7 +511,9 @@ const V2_TABLES = Object.freeze([
     'class_claim_requests',
     'agent_tokens',
     'plugin_sandbox_drafts',
-    'plugin_market_submissions'
+    'plugin_market_submissions',
+    'campus_accounts',
+    'campus_login_attempts'
 ]);
 
 const ensureStage1Columns = (db) => {

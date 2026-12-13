@@ -1,5 +1,7 @@
 const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
+const { getRequestBasePath, withBasePath, renderHtmlWithBasePath } = require('../utils/base-path');
 const { hashPassword, verifyPassword } = require('../utils/password');
 const { getDeploymentSettings } = require('./auth-adapter');
 const { createV2CompatStore, readPluginStorageRow, upsertPluginStorageValue, updateDomainFlag } = require('./v2-store');
@@ -179,8 +181,11 @@ const getClassExamListForStudent = (db, classId, enrollmentRow) => {
 
 const registerStage1HtmlRoutes = ({ app, publicDir }) => {
     const sendNoStore = (fileName) => (req, res) => {
+        const html = fs.readFileSync(path.join(publicDir, fileName), 'utf8');
+        const rendered = renderHtmlWithBasePath(html, getRequestBasePath(req));
         res.setHeader('Cache-Control', 'no-store');
-        res.sendFile(path.join(publicDir, fileName));
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.send(rendered);
     };
     app.get(['/kiosk', '/kiosk/'], sendNoStore('kiosk.html'));
     app.get(['/student', '/student/'], sendNoStore('student.html'));
@@ -809,7 +814,7 @@ const registerStage1Routes = ({
         });
         if (!result.ok) {
             if (result.code === 'SSO_TEACHER_NOT_BOUND' && result.bindTicket && req.accepts(['html', 'json']) === 'html') {
-                return res.redirect(`/login.html#ssoBind=${encodeURIComponent(result.bindTicket)}`);
+                return res.redirect(withBasePath(req, `/login.html#ssoBind=${encodeURIComponent(result.bindTicket)}`));
             }
             return res.status(result.status).json({
                 error: result.error,
@@ -822,14 +827,14 @@ const registerStage1Routes = ({
         if (result.role === 'teacher') {
             if (req.accepts(['html', 'json']) === 'html') {
                 setAccessAuthCookie(req, res, result.accessToken);
-                return res.redirect('/');
+                return res.redirect(withBasePath(req, '/'));
             }
             return sendAuthSuccess(req, res, result.user, result.accessToken);
         }
 
         if (result.status === 'pending_approval') {
             if (req.accepts(['html', 'json']) === 'html') {
-                return res.redirect(`/student?sso_status=pending&classId=${encodeURIComponent(result.classId || '')}`);
+                return res.redirect(withBasePath(req, `/student?sso_status=pending&classId=${encodeURIComponent(result.classId || '')}`));
             }
             return res.status(202).json({
                 success: false,
@@ -854,7 +859,7 @@ const registerStage1Routes = ({
         });
         setStudentAuthCookie(req, res, session.token, session.sessionMode);
         if (req.accepts(['html', 'json']) === 'html') {
-            return res.redirect(`/student?classId=${encodeURIComponent(result.classId)}`);
+            return res.redirect(withBasePath(req, `/student?classId=${encodeURIComponent(result.classId)}`));
         }
         return res.json({
             success: true,
@@ -3253,6 +3258,10 @@ const registerStage1Routes = ({
         clearSandboxRateLimits,
         clearSandboxTerminalCookies,
         resolveOptionalSandboxForTerminal,
+        deviceFirewallForStudentPrivacy,
+        setStudentAuthCookie,
+        clearStudentAuthCookie,
+        createStudentSession,
         studentAuthMiddleware,
         requirePinChangedMiddleware,
         kioskDeviceMiddleware,
