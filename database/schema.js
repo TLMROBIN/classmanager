@@ -434,6 +434,26 @@ const V2_SCHEMA_SQL = `
     );
 
     CREATE INDEX IF NOT EXISTS idx_plugin_sandbox_drafts_class ON plugin_sandbox_drafts(class_id, status, created_at_ms DESC);
+
+    CREATE TABLE IF NOT EXISTS plugin_market_submissions (
+        id TEXT PRIMARY KEY,
+        plugin_id TEXT NOT NULL,
+        version TEXT NOT NULL,
+        target_channel TEXT NOT NULL DEFAULT 'official_market',
+        submitter_teacher_id INTEGER NOT NULL,
+        submitter_name TEXT NOT NULL,
+        class_id TEXT,
+        package_json TEXT NOT NULL,
+        validation_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'pending',
+        review_note TEXT,
+        reviewed_by INTEGER,
+        created_at_ms INTEGER NOT NULL,
+        reviewed_at_ms INTEGER,
+        FOREIGN KEY (submitter_teacher_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_plugin_market_submissions_status ON plugin_market_submissions(status, created_at_ms DESC);
 `;
 
 const SCHEMA_SQL = `${LEGACY_SCHEMA_SQL}\n${V2_SCHEMA_SQL}`;
@@ -462,7 +482,8 @@ const V2_TABLES = Object.freeze([
     'class_whispers',
     'class_claim_requests',
     'agent_tokens',
-    'plugin_sandbox_drafts'
+    'plugin_sandbox_drafts',
+    'plugin_market_submissions'
 ]);
 
 const ensureStage1Columns = (db) => {

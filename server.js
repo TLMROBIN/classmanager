@@ -33,6 +33,7 @@ const { attachRulesEngineToEventBus } = require('./kernel/stage3-rules-engine');
 const { checkAllClassesPluginsCompatibility, KERNEL_VERSION } = require('./kernel/stage3-plugin-engine');
 const { createAgentOrTeacherMiddleware } = require('./kernel/stage3-agent-tokens');
 const { registerStage3Routes } = require('./kernel/stage3-routes');
+const { registerStage4Routes } = require('./kernel/stage4-routes');
 const {
     OWNER_FULL_PERMISSIONS,
     getRequestedClassIdFromRequest,
@@ -3670,6 +3671,21 @@ registerStage3Routes({
     getRequestNow,
     hasMaintenanceAccess,
     createV2CompatStore,
+    studentTerminalAuth: stage1Api
+});
+
+// ==================== V2 Stage 4 开放生态、三层市场与 L3 运行时 API ====================
+registerStage4Routes({
+    app,
+    db,
+    eventBus,
+    sseHub,
+    authMiddleware,
+    adminMiddleware,
+    userMiddleware,
+    resolveTestSessionMiddleware,
+    getRequestDataStore,
+    getRequestNow,
     studentTerminalAuth: stage1Api
 });
 

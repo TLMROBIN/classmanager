@@ -728,6 +728,303 @@
         alert('全校综评五维默认映射已保存');
     };
 
+    const loadAdminMarket = async () => {
+        const res = await fetchWithAuth('/api/admin/market?channel=all');
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        const urlInput = document.getElementById('officialMarketUrlInput');
+        if (urlInput) {
+            urlInput.value = data?.officialMarketUrl || '';
+        }
+
+        const tbody = document.getElementById('adminMarketPluginList');
+        if (!tbody) return;
+        tbody.textContent = '';
+
+        const plugins = Array.isArray(data?.plugins) ? data.plugins : [];
+        if (plugins.length === 0) {
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 4;
+            td.className = 'px-3 py-4 text-center text-gray-400';
+            td.textContent = '暂无市场插件记录';
+            tr.appendChild(td);
+            tbody.appendChild(tr);
+            return;
+        }
+
+        plugins.forEach((item) => {
+            const tr = document.createElement('tr');
+            tr.className = 'hover:bg-gray-50';
+
+            const nameTd = document.createElement('td');
+            nameTd.className = 'px-3 py-2';
+            const titleDiv = document.createElement('div');
+            titleDiv.className = 'font-semibold text-gray-800';
+            titleDiv.textContent = item.name || item.pluginId;
+            const idDiv = document.createElement('div');
+            idDiv.className = 'font-mono text-[11px] text-gray-500';
+            idDiv.textContent = `${item.pluginId} · v${item.version}`;
+            nameTd.appendChild(titleDiv);
+            nameTd.appendChild(idDiv);
+            tr.appendChild(nameTd);
+
+            const channelTd = document.createElement('td');
+            channelTd.className = 'px-3 py-2 text-gray-700';
+            const chDiv = document.createElement('div');
+            chDiv.textContent = item.channel === 'school_market' ? '本校市场 (school_market)' : '官方市场 (official_market)';
+            const maintDiv = document.createElement('div');
+            maintDiv.className = 'text-[11px] text-gray-500';
+            maintDiv.textContent = `维护人：${item.maintainerName || item.authorName || '未指定'}`;
+            channelTd.appendChild(chDiv);
+            channelTd.appendChild(maintDiv);
+            tr.appendChild(channelTd);
+
+            const statusTd = document.createElement('td');
+            statusTd.className = 'px-3 py-2 space-x-1';
+            if (item.featured) {
+                const featSpan = document.createElement('span');
+                featSpan.className = 'inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-medium';
+                featSpan.textContent = '★ 加精';
+                statusTd.appendChild(featSpan);
+            }
+            const statusSpan = document.createElement('span');
+            if (item.maintenanceStatus === 'withdrawn') {
+                statusSpan.className = 'inline-block px-2 py-0.5 rounded bg-red-100 text-red-700 font-medium';
+                statusSpan.textContent = '已下架';
+            } else if (item.maintenanceStatus === 'unmaintained') {
+                statusSpan.className = 'inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-medium';
+                statusSpan.textContent = '无人维护';
+            } else {
+                statusSpan.className = 'inline-block px-2 py-0.5 rounded bg-green-100 text-green-700 font-medium';
+                statusSpan.textContent = '正常维护';
+            }
+            statusTd.appendChild(statusSpan);
+
+            const sigSpan = document.createElement('span');
+            sigSpan.className = item.signatureValid
+                ? 'inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-700'
+                : 'inline-block px-2 py-0.5 rounded bg-gray-100 text-gray-600';
+            sigSpan.textContent = item.signatureValid ? '已官方签名' : '未签名';
+            statusTd.appendChild(sigSpan);
+            tr.appendChild(statusTd);
+
+            const actionTd = document.createElement('td');
+            actionTd.className = 'px-3 py-2 text-right space-x-2 whitespace-nowrap';
+
+            const featBtn = document.createElement('button');
+            featBtn.type = 'button';
+            featBtn.className = 'text-amber-700 hover:text-amber-900 font-medium';
+            featBtn.textContent = item.featured ? '取消加精' : '加精';
+            featBtn.addEventListener('click', () => {
+                void updateAdminMarketGovernance(item, { featured: !item.featured });
+            });
+            actionTd.appendChild(featBtn);
+
+            const transferBtn = document.createElement('button');
+            transferBtn.type = 'button';
+            transferBtn.className = 'text-blue-600 hover:text-blue-800';
+            transferBtn.textContent = '转移维护人';
+            transferBtn.addEventListener('click', () => {
+                const nextMaintainer = window.prompt(
+                    `请输入插件「${item.name || item.pluginId}」的新维护人名称：`,
+                    item.maintainerName || item.authorName || ''
+                );
+                if (nextMaintainer === null || !nextMaintainer.trim()) return;
+                void updateAdminMarketGovernance(item, {
+                    maintainerName: nextMaintainer.trim(),
+                    maintenanceStatus: 'active'
+                });
+            });
+            actionTd.appendChild(transferBtn);
+
+            const unmaintBtn = document.createElement('button');
+            unmaintBtn.type = 'button';
+            unmaintBtn.className = 'text-orange-600 hover:text-orange-800';
+            unmaintBtn.textContent = item.maintenanceStatus === 'unmaintained' ? '恢复维护' : '标无人维护';
+            unmaintBtn.addEventListener('click', () => {
+                const nextStatus = item.maintenanceStatus === 'unmaintained' ? 'active' : 'unmaintained';
+                void updateAdminMarketGovernance(item, { maintenanceStatus: nextStatus });
+            });
+            actionTd.appendChild(unmaintBtn);
+
+            const withdrawBtn = document.createElement('button');
+            withdrawBtn.type = 'button';
+            withdrawBtn.className = item.maintenanceStatus === 'withdrawn'
+                ? 'text-green-700 hover:text-green-900'
+                : 'text-red-600 hover:text-red-800';
+            withdrawBtn.textContent = item.maintenanceStatus === 'withdrawn' ? '恢复上架' : '下架';
+            withdrawBtn.addEventListener('click', () => {
+                const nextStatus = item.maintenanceStatus === 'withdrawn' ? 'active' : 'withdrawn';
+                void updateAdminMarketGovernance(item, { maintenanceStatus: nextStatus });
+            });
+            actionTd.appendChild(withdrawBtn);
+
+            tr.appendChild(actionTd);
+            tbody.appendChild(tr);
+        });
+    };
+
+    const updateAdminMarketGovernance = async (item, patch) => {
+        const res = await fetchWithAuth(`/api/admin/market/${encodeURIComponent(item.pluginId)}/governance`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                version: item.version,
+                ...patch
+            })
+        });
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        if (!res.ok || !data?.success) {
+            alert((data && data.error) || '更新市场插件治理状态失败');
+            return;
+        }
+        await loadAdminMarket();
+    };
+
+    const saveOfficialMarketUrl = async () => {
+        const urlVal = document.getElementById('officialMarketUrlInput')?.value || '';
+        const res = await fetchWithAuth('/api/admin/market/url', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ officialMarketUrl: urlVal.trim() })
+        });
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        if (!res.ok || !data?.success) {
+            alert((data && data.error) || '保存官方市场源 URL 失败');
+            return;
+        }
+        await loadAdminMarket();
+        alert(data.officialMarketUrl ? `官方市场源 URL 已更新：${data.officialMarketUrl}` : '已清空官方市场源 URL（纯离线模式）');
+    };
+
+    const loadAdminMarketSubmissions = async () => {
+        const res = await fetchWithAuth('/api/admin/market/submissions');
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        const tbody = document.getElementById('adminMarketSubmissionList');
+        if (!tbody) return;
+        tbody.textContent = '';
+
+        const submissions = Array.isArray(data?.submissions) ? data.submissions : [];
+        if (submissions.length === 0) {
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 4;
+            td.className = 'px-3 py-4 text-center text-gray-400';
+            td.textContent = '暂无社区投稿审核记录';
+            tr.appendChild(td);
+            tbody.appendChild(tr);
+            return;
+        }
+
+        submissions.forEach((sub) => {
+            const tr = document.createElement('tr');
+            tr.className = 'hover:bg-gray-50';
+
+            const nameTd = document.createElement('td');
+            nameTd.className = 'px-3 py-2';
+            const titleDiv = document.createElement('div');
+            titleDiv.className = 'font-semibold text-gray-800';
+            titleDiv.textContent = sub.name || sub.pluginId;
+            const idDiv = document.createElement('div');
+            idDiv.className = 'font-mono text-[11px] text-gray-500';
+            idDiv.textContent = `${sub.pluginId} · v${sub.version}`;
+            nameTd.appendChild(titleDiv);
+            nameTd.appendChild(idDiv);
+            tr.appendChild(nameTd);
+
+            const metaTd = document.createElement('td');
+            metaTd.className = 'px-3 py-2 text-gray-700';
+            const chDiv = document.createElement('div');
+            chDiv.textContent = sub.targetChannel === 'school_market' ? '本校市场 (school_market)' : '官方市场 (official_market)';
+            const subDiv = document.createElement('div');
+            subDiv.className = 'text-[11px] text-gray-500';
+            subDiv.textContent = `投稿教师：${sub.submitterName || `#${sub.submitterTeacherId}`}`;
+            metaTd.appendChild(chDiv);
+            metaTd.appendChild(subDiv);
+            tr.appendChild(metaTd);
+
+            const statusTd = document.createElement('td');
+            statusTd.className = 'px-3 py-2';
+            const stBadge = document.createElement('span');
+            if (sub.status === 'approved') {
+                stBadge.className = 'inline-block px-2 py-0.5 rounded bg-green-100 text-green-700 font-medium';
+                stBadge.textContent = '已批准（已加签）';
+            } else if (sub.status === 'rejected') {
+                stBadge.className = 'inline-block px-2 py-0.5 rounded bg-red-100 text-red-700 font-medium';
+                stBadge.textContent = '已驳回';
+            } else {
+                stBadge.className = 'inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-medium';
+                stBadge.textContent = '待审核';
+            }
+            statusTd.appendChild(stBadge);
+            if (sub.reviewNote) {
+                const noteDiv = document.createElement('div');
+                noteDiv.className = 'text-[11px] text-gray-500 mt-1';
+                noteDiv.textContent = sub.reviewNote;
+                statusTd.appendChild(noteDiv);
+            }
+            tr.appendChild(statusTd);
+
+            const actionTd = document.createElement('td');
+            actionTd.className = 'px-3 py-2 text-right space-x-2 whitespace-nowrap';
+            if (sub.status === 'pending') {
+                const approveBtn = document.createElement('button');
+                approveBtn.type = 'button';
+                approveBtn.className = 'text-green-700 hover:text-green-900 font-medium';
+                approveBtn.textContent = '批准并加签';
+                approveBtn.addEventListener('click', () => {
+                    void reviewAdminMarketSubmission(sub, 'approve');
+                });
+
+                const rejectBtn = document.createElement('button');
+                rejectBtn.type = 'button';
+                rejectBtn.className = 'text-red-600 hover:text-red-800';
+                rejectBtn.textContent = '驳回';
+                rejectBtn.addEventListener('click', () => {
+                    void reviewAdminMarketSubmission(sub, 'reject');
+                });
+
+                actionTd.appendChild(approveBtn);
+                actionTd.appendChild(rejectBtn);
+            } else {
+                const doneSpan = document.createElement('span');
+                doneSpan.className = 'text-gray-400';
+                doneSpan.textContent = '已归档';
+                actionTd.appendChild(doneSpan);
+            }
+            tr.appendChild(actionTd);
+            tbody.appendChild(tr);
+        });
+    };
+
+    const reviewAdminMarketSubmission = async (sub, decision) => {
+        let reviewNote = '';
+        if (decision === 'reject') {
+            const input = window.prompt(`驳回「${sub.name || sub.pluginId} v${sub.version}」的投稿，请输入原因（可留空）：`, '');
+            if (input === null) return;
+            reviewNote = input;
+        } else if (!window.confirm(`确认批准「${sub.name || sub.pluginId} v${sub.version}」发布到 ${sub.targetChannel} 并自动加签？`)) {
+            return;
+        }
+
+        const res = await fetchWithAuth(`/api/admin/market/submissions/${encodeURIComponent(sub.id)}/review`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ decision, reviewNote })
+        });
+        if (!res) return;
+        const data = await parseJsonResponse(res);
+        if (!res.ok || !data?.success) {
+            alert((data && data.error) || '审核投稿失败');
+            return;
+        }
+        await Promise.all([loadAdminMarket(), loadAdminMarketSubmissions()]);
+    };
+
     const saveDeploymentBtn = document.getElementById('saveDeploymentBtn');
     if (saveDeploymentBtn) {
         saveDeploymentBtn.addEventListener('click', () => { void saveDeploymentSettings(); });
@@ -743,6 +1040,16 @@
     const saveAdminTaxonomyBtn = document.getElementById('saveAdminTaxonomyBtn');
     if (saveAdminTaxonomyBtn) {
         saveAdminTaxonomyBtn.addEventListener('click', () => { void saveAdminTaxonomy(); });
+    }
+    const saveMarketUrlBtn = document.getElementById('saveMarketUrlBtn');
+    if (saveMarketUrlBtn) {
+        saveMarketUrlBtn.addEventListener('click', () => { void saveOfficialMarketUrl(); });
+    }
+    const refreshAdminMarketBtn = document.getElementById('refreshAdminMarketBtn');
+    if (refreshAdminMarketBtn) {
+        refreshAdminMarketBtn.addEventListener('click', () => {
+            void Promise.all([loadAdminMarket(), loadAdminMarketSubmissions()]);
+        });
     }
 
     document.getElementById('logoutBtn').addEventListener('click', () => {
@@ -777,7 +1084,9 @@
                 loadCatalogList(),
                 loadClaimRequests(),
                 loadStaffRoles(),
-                loadAdminTaxonomy()
+                loadAdminTaxonomy(),
+                loadAdminMarket(),
+                loadAdminMarketSubmissions()
             ]);
         } catch (error) {
             console.error('初始化管理员后台失败:', error);

@@ -28,7 +28,9 @@
             { id: 'school', label: '校级只读看板' },
             { id: 'custom_register', label: '自定义登记与规则' },
             { id: 'ai_studio', label: 'AI 定制与草稿' },
-            { id: 'agent_tokens', label: 'Agent 令牌与审计' }
+            { id: 'agent_tokens', label: 'Agent 令牌与审计' },
+            { id: 'market', label: '插件市场与L3运行' },
+            { id: 'personal_migration', label: '个人向导与迁移' }
         ];
 
         const SLIDE_LABELS = {
@@ -724,6 +726,22 @@
             const Stage3Panels = React.useMemo(() => {
                 if (typeof window.createStage3TeacherPanels !== 'function') return null;
                 return window.createStage3TeacherPanels({
+                    h,
+                    useState,
+                    useEffect,
+                    useCallback,
+                    apiRequest,
+                    buildHeaders,
+                    showToast,
+                    refreshParentClassData,
+                    testMode,
+                    testSessionId
+                });
+            }, [apiRequest, showToast, refreshParentClassData, testMode, testSessionId]);
+
+            const Stage4Panels = React.useMemo(() => {
+                if (typeof window.createStage4TeacherPanels !== 'function') return null;
+                return window.createStage4TeacherPanels({
                     h,
                     useState,
                     useEffect,
@@ -1744,7 +1762,9 @@
 
                 Stage2Panels && h(Stage2Panels, { subTab, testMode, testSessionId }),
 
-                Stage3Panels && h(Stage3Panels, { subTab, testMode, testSessionId })
+                Stage3Panels && h(Stage3Panels, { subTab, testMode, testSessionId }),
+
+                Stage4Panels && h(Stage4Panels, { subTab, testMode, testSessionId })
             );
         };
     };

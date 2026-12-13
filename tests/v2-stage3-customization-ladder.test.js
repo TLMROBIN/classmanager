@@ -1571,10 +1571,10 @@ test('Stage 3 end-to-end: customization ladder, custom registers, rules engine, 
 
         const healthRes = await request(baseUrl, '/api/health');
         assert.equal(healthRes.status, 200);
-        assert.equal(healthRes.body.checks.database.schemaVersion, '2.0-stage3');
+        assert.match(String(healthRes.body.checks.database.schemaVersion), /^2\.0-stage\d+$/);
         const providersRes = await request(baseUrl, '/api/auth/providers');
         assert.equal(providersRes.status, 200);
-        assert.equal(providersRes.body.runtime.version, 'v2.0-stage3');
+        assert.match(String(providersRes.body.runtime.version), /^v2\.0-stage\d+$/);
 
         const navSource = fs.readFileSync(path.join(ROOT_DIR, 'public/nav/module.js'), 'utf8');
         assert.match(navSource, /\/\/\s*\{\s*id:\s*'terminals'/);
