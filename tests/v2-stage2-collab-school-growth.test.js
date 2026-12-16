@@ -308,6 +308,29 @@ test('Stage 2 end-to-end: collaboration, ownership transfer, grade promotion, tr
     const classesB2 = await request(baseUrl, '/api/teacher/classes', { headers: { Cookie: cookieB } });
     assert.equal(classesB2.status, 200);
     assert.ok(classesB2.body.classes.some((c) => c.classId === classIdA && c.role === 'collaborator'));
+    assert.equal(classesB2.body.currentClassId, classIdB);
+
+    const switchedClasses = await request(baseUrl, '/api/teacher/classes', {
+        headers: { Cookie: cookieB, 'X-Class-Id': classIdA }
+    });
+    assert.equal(switchedClasses.status, 200);
+    assert.deepEqual(switchedClasses.body, {
+        ...classesB2.body,
+        currentClassId: classIdA,
+        classes: classesB2.body.classes.map((cls) => ({ ...cls, isCurrent: cls.classId === classIdA }))
+    });
+
+    const currentClasses = await request(baseUrl, `/api/teacher/classes?classId=${encodeURIComponent(classIdB)}`, {
+        headers: { Cookie: cookieB }
+    });
+    assert.equal(currentClasses.status, 200);
+    assert.deepEqual(currentClasses.body, classesB2.body);
+
+    const inaccessibleClasses = await request(baseUrl, '/api/teacher/classes', {
+        headers: { Cookie: cookieB, 'X-Class-Id': classIdC }
+    });
+    assert.equal(inaccessibleClasses.status, 200);
+    assert.deepEqual(inaccessibleClasses.body, { ...classesB2.body, requestedClassRevoked: true });
 
     // 2. 协管权限隔离测试
     // 2a. GET /api/data 无 examsRead 时剔除 examArchives

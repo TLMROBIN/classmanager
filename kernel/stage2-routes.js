@@ -70,14 +70,16 @@ const registerStage2Routes = ({
         const targetDb = store.db;
         const requestedClassId = getRequestedClassIdFromRequest(req);
         const fallbackClassId = store.classId || null;
-        const preview = listAccessibleClassesForTeacher(targetDb, req.user.id, fallbackClassId);
-        const requestedMatched = Boolean(requestedClassId && preview.classes.some((c) => c.classId === requestedClassId));
+        const result = listAccessibleClassesForTeacher(targetDb, req.user.id, fallbackClassId);
+        const requestedMatched = Boolean(requestedClassId && result.classes.some((c) => c.classId === requestedClassId));
         const currentClassId = requestedMatched
             ? requestedClassId
-            : (fallbackClassId || preview.classes[0]?.classId || null);
-        const result = requestedMatched
-            ? listAccessibleClassesForTeacher(targetDb, req.user.id, currentClassId)
-            : preview;
+            : (fallbackClassId || result.classes[0]?.classId || null);
+        if (requestedMatched && requestedClassId !== fallbackClassId) {
+            for (const cls of result.classes) {
+                cls.isCurrent = cls.classId === currentClassId;
+            }
+        }
         res.json({
             success: true,
             currentClassId,
