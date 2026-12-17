@@ -658,35 +658,37 @@
                             )
                         ),
                         h("div", { className: "p-3 bg-blue-50 rounded-lg border border-blue-100 flex flex-wrap items-center justify-between gap-2" }, h("div", { className: "font-bold text-blue-900 flex items-center gap-2" }, h(Icon, { name: "coffee" }), "今日规则"), todayRules.length === 0 ? h("span", { className: "text-sm text-blue-700" }, "休息日") : h("div", { className: "flex flex-wrap gap-2" }, todayRules.map(rule => h("span", { key: rule.id, className: "text-xs bg-white px-2 py-1 rounded border border-blue-200 text-blue-700" }, `${rule.start}-${rule.end}（${rule.lateTime} 后记迟到）`)))),
-                        checkInReceipt && h("section", {
-                            className: `rounded-xl border p-4 ${checkInReceipt.status === 'ok' ? 'bg-green-50 border-green-200' : (checkInReceipt.usedMorningLateCard ? 'bg-amber-50 border-amber-200' : 'bg-red-50 border-red-200')}`,
-                            role: 'status',
-                            'aria-live': 'polite',
-                            'aria-atomic': 'true'
-                        },
-                            h("div", { className: "flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between" },
-                                h("div", { className: "space-y-1" },
-                                    h("h3", { className: `font-bold ${checkInReceipt.status === 'ok' ? 'text-green-900' : (checkInReceipt.usedMorningLateCard ? 'text-amber-900' : 'text-red-900')}` }, checkInReceipt.status === 'ok' ? '准点打卡已记录' : '迟到已记录'),
-                                    h("p", { className: "text-sm text-gray-800" }, `${checkInReceipt.student} · ${checkInReceipt.sessionName} · ${checkInReceipt.checkTime}`),
-                                    h("p", { className: "text-sm text-gray-700" }, checkInReceipt.status === 'ok'
-                                        ? `${checkInReceipt.pointsDelta > 0 ? `本次加 ${checkInReceipt.pointsDelta} 分` : '本次积分不变'}，当前余额 ${checkInReceipt.newBalance} 分${checkInReceipt.streak > 0 ? `，连续全勤 ${checkInReceipt.streak} 天` : ''}。`
-                                        : checkInReceipt.usedMorningLateCard
-                                            ? `迟到卡已生效，本次不扣分；当前余额 ${checkInReceipt.newBalance} 分。`
-                                            : `本次${checkInReceipt.pointsDelta < 0 ? `扣 ${Math.abs(checkInReceipt.pointsDelta)} 分` : '积分不变'}，当前余额 ${checkInReceipt.newBalance} 分。`)
-                                ),
-                                h("div", { className: "flex gap-2" },
-                                    h("button", { onClick: handleRevokeAuth, className: "min-h-11 px-3 py-2 rounded-lg border border-gray-300 bg-white text-sm text-gray-700 hover:bg-gray-50" }, "需要修正"),
-                                    h("button", { onClick: () => setCheckInReceipt(null), 'aria-label': '关闭打卡凭据', className: "min-h-11 min-w-11 inline-flex items-center justify-center rounded-lg text-gray-600 hover:bg-white" }, h(Icon, { name: 'x', size: 18 }))
+                        h("div", { className: 'attendance-checkin-feedback' },
+                            checkInReceipt && h("section", {
+                                className: `rounded-xl border p-4 ${checkInReceipt.status === 'ok' ? 'bg-green-50 border-green-200' : (checkInReceipt.usedMorningLateCard ? 'bg-amber-50 border-amber-200' : 'bg-red-50 border-red-200')}`,
+                                role: 'status',
+                                'aria-live': 'polite',
+                                'aria-atomic': 'true'
+                            },
+                                h("div", { className: "flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between" },
+                                    h("div", { className: "space-y-1" },
+                                        h("h3", { className: `font-bold ${checkInReceipt.status === 'ok' ? 'text-green-900' : (checkInReceipt.usedMorningLateCard ? 'text-amber-900' : 'text-red-900')}` }, checkInReceipt.status === 'ok' ? '准点打卡已记录' : '迟到已记录'),
+                                        h("p", { className: "text-sm text-gray-800" }, `${checkInReceipt.student} · ${checkInReceipt.sessionName} · ${checkInReceipt.checkTime}`),
+                                        h("p", { className: "text-sm text-gray-700" }, checkInReceipt.status === 'ok'
+                                            ? `${checkInReceipt.pointsDelta > 0 ? `本次加 ${checkInReceipt.pointsDelta} 分` : '本次积分不变'}，当前余额 ${checkInReceipt.newBalance} 分${checkInReceipt.streak > 0 ? `，连续全勤 ${checkInReceipt.streak} 天` : ''}。`
+                                            : checkInReceipt.usedMorningLateCard
+                                                ? `迟到卡已生效，本次不扣分；当前余额 ${checkInReceipt.newBalance} 分。`
+                                                : `本次${checkInReceipt.pointsDelta < 0 ? `扣 ${Math.abs(checkInReceipt.pointsDelta)} 分` : '积分不变'}，当前余额 ${checkInReceipt.newBalance} 分。`)
+                                    ),
+                                    h("div", { className: "flex gap-2" },
+                                        h("button", { onClick: handleRevokeAuth, className: "min-h-11 px-3 py-2 rounded-lg border border-gray-300 bg-white text-sm text-gray-700 hover:bg-gray-50" }, "需要修正"),
+                                        h("button", { onClick: () => setCheckInReceipt(null), 'aria-label': '关闭打卡凭据', className: "min-h-11 min-w-11 inline-flex items-center justify-center rounded-lg text-gray-600 hover:bg-white" }, h(Icon, { name: 'x', size: 18 }))
+                                    )
                                 )
-                            )
-                        ),
-                        checkInError && h("section", { className: "rounded-xl border border-red-200 bg-red-50 p-4", role: 'alert' },
-                            h("div", { className: "flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between" },
-                                h("p", { className: "text-sm font-medium text-red-900" }, checkInError.message),
-                                h("div", { className: "flex gap-2" },
-                                    checkInError.requiresLogin && h("button", { onClick: handleLoginRecovery, className: "min-h-11 px-4 py-2 rounded-lg bg-red-700 text-white text-sm hover:bg-red-800" }, "重新登录"),
-                                    checkInError.canRetry && h("button", { onClick: () => handleCheckIn(checkInError.studentName), className: "min-h-11 px-4 py-2 rounded-lg bg-red-700 text-white text-sm hover:bg-red-800" }, "重新提交"),
-                                    h("button", { onClick: () => setCheckInError(null), className: "min-h-11 px-3 py-2 rounded-lg border border-red-300 bg-white text-red-800 text-sm" }, "关闭")
+                            ),
+                            checkInError && h("section", { className: "rounded-xl border border-red-200 bg-red-50 p-4", role: 'alert' },
+                                h("div", { className: "flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between" },
+                                    h("p", { className: "text-sm font-medium text-red-900" }, checkInError.message),
+                                    h("div", { className: "flex gap-2" },
+                                        checkInError.requiresLogin && h("button", { onClick: handleLoginRecovery, className: "min-h-11 px-4 py-2 rounded-lg bg-red-700 text-white text-sm hover:bg-red-800" }, "重新登录"),
+                                        checkInError.canRetry && h("button", { onClick: () => handleCheckIn(checkInError.studentName), className: "min-h-11 px-4 py-2 rounded-lg bg-red-700 text-white text-sm hover:bg-red-800" }, "重新提交"),
+                                        h("button", { onClick: () => setCheckInError(null), className: "min-h-11 px-3 py-2 rounded-lg border border-red-300 bg-white text-red-800 text-sm" }, "关闭")
+                                    )
                                 )
                             )
                         ),
@@ -715,7 +717,12 @@
                                 'aria-label': `${student.name}${isDone ? `，${status === 'ok' ? '已到' : '迟到'} ${isDone.checkTime}` : (isPending ? '，正在提交' : '，提交打卡')}`,
                                 'aria-busy': isPending ? 'true' : undefined,
                                 className: `p-2 rounded-lg border text-sm font-medium transition relative overflow-hidden min-h-[56px] flex flex-col items-center justify-center focus:outline-none focus:ring-2 focus:ring-blue-500 ${isDone ? (status === 'ok' ? 'bg-green-50 border-green-300 text-green-800' : 'bg-red-50 border-red-300 text-red-800') : (currentSession ? 'bg-white border-gray-300 hover:border-blue-500' : 'bg-gray-50 border-gray-100 text-gray-400')}`
-                            }, h("span", null, isPending ? '提交中…' : student.name), isDone && h("span", { className: "text-xs opacity-80 mt-1" }, `${status === 'ok' ? '已到' : '迟到'} ${isDone.checkTime}`));
+                            },
+                                h("span", null, student.name),
+                                h("span", { className: "attendance-checkin-student-status text-xs opacity-80 mt-1" },
+                                    isDone ? `${status === 'ok' ? '已到' : '迟到'} ${isDone.checkTime}` : (isPending ? '提交中…' : '')
+                                )
+                            );
                         }))
                     ),
                     view === 'tools' && h("div", { className: "animate-fade-in space-y-4" },

@@ -18,6 +18,24 @@ body { font-family: 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif; background
     contain: layout paint style;
 }
 
+/* Keep the roster geometry stable when the previous receipt clears or the result changes. */
+.attendance-checkin-feedback {
+    block-size: 7rem;
+    overflow: auto;
+}
+
+@media (max-width: 639px) {
+    .attendance-checkin-feedback {
+        block-size: 11rem;
+    }
+}
+
+.attendance-checkin-student-status { min-block-size: 1rem; }
+
+@media (max-width: 420px) {
+    .attendance-checkin-student-status { min-block-size: 2rem; }
+}
+
 .attendance-quote-shell {
     align-items: center;
 }

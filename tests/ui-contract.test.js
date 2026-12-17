@@ -17,6 +17,21 @@ test('attendance check-in keeps a recoverable, truthful receipt', () => {
     assert.doesNotMatch(source, /animate-firework/);
 });
 
+test('attendance reserves space for feedback and student status across check-ins', () => {
+    const source = read('public/attendance/module.js');
+    const styles = read('public/styles.css');
+    const slotStart = source.indexOf("h(\"div\", { className: 'attendance-checkin-feedback' }");
+    const searchStart = source.indexOf('htmlFor: \'attendance-checkin-search\'');
+
+    assert.ok(slotStart >= 0 && searchStart > slotStart);
+    const feedback = source.slice(slotStart, searchStart);
+    assert.match(feedback, /checkInReceipt && h\("section"/);
+    assert.match(feedback, /checkInError && h\("section"/);
+    assert.match(styles, /\.attendance-checkin-feedback\s*\{[^}]*\bblock-size:/);
+    assert.match(source, /h\("span", null, student\.name\),\s*h\("span", \{ className: "attendance-checkin-student-status /);
+    assert.match(styles, /\.attendance-checkin-student-status\s*\{[^}]*\bmin-block-size:/);
+});
+
 test('attendance and points expose focused task areas with keyboard semantics', () => {
     const attendance = read('public/attendance/module.js');
     const operations = read('public/operations/module.js');
