@@ -911,7 +911,7 @@
                     h('div', { className: 'flex flex-wrap items-center justify-between gap-3' },
                         h('div', null,
                             h('h3', { className: 'text-base font-bold text-gray-800' }, `${dashboard.schoolName || '校级只读看板'}（${dashboard.dateRange?.startDate || ''} ~ ${dashboard.dateRange?.endDate || ''}）`),
-                            h('p', { className: 'text-xs text-gray-500 mt-0.5' }, '聚合统计出勤率、七类标准行为与综评五维分布（零个人成绩、零悄悄话）')
+                            h('p', { className: 'text-xs text-gray-500 mt-0.5' }, '当日计入按名单和时段推算的缺勤，历史日期按已记录考勤统计')
                         ),
                         h('div', { className: 'flex flex-wrap items-center gap-2 text-xs' },
                             h('select', { value: gradeFilter, onChange: (e) => setGradeFilter(e.target.value), className: 'px-2.5 py-1.5 border border-gray-300 rounded-lg bg-white' },

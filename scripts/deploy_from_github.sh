@@ -7,6 +7,7 @@ BRANCH="${CLASSMANAGER_DEPLOY_BRANCH:-main}"
 REMOTE="${CLASSMANAGER_DEPLOY_REMOTE:-origin}"
 STATE_ROOT="${CLASSMANAGER_DEPLOY_STATE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/classmanager-multi}"
 LOCK_FILE="${CLASSMANAGER_DEPLOY_LOCK:-$STATE_ROOT/runtime/github-deploy.lock}"
+HEALTHY_SHA_FILE="$STATE_ROOT/runtime/github-deploy.healthy-sha"
 PORT="${PORT:-3002}"
 NODE_BIN_DIR="${CLASSMANAGER_NODE_BIN_DIR:-/opt/node-current/bin}"
 
@@ -30,12 +31,19 @@ echo "[1/6] Fetch $REMOTE/$BRANCH"
 git fetch --prune "$REMOTE" "$BRANCH"
 
 LOCAL_HEAD="$(git rev-parse HEAD)"
-REMOTE_HEAD="$(git rev-parse "$REMOTE/$BRANCH")"
+REMOTE_HEAD="$(git rev-parse FETCH_HEAD)"
 
-if [ "$LOCAL_HEAD" = "$REMOTE_HEAD" ]; then
-    echo "Already up to date: ${LOCAL_HEAD:0:7}"
+if [ "$LOCAL_HEAD" = "$REMOTE_HEAD" ] && [ -f "$HEALTHY_SHA_FILE" ] && [ "$(cat "$HEALTHY_SHA_FILE")" = "$REMOTE_HEAD" ]; then
+    echo "Already deployed and health-checked: ${LOCAL_HEAD:0:7}"
     exit 0
 fi
+
+if ! git merge-base --is-ancestor "$LOCAL_HEAD" "$REMOTE_HEAD"; then
+    echo "Refusing deployment because $REMOTE/$BRANCH is not a fast-forward of the checkout." >&2
+    exit 1
+fi
+
+mkdir -p "$(dirname "$HEALTHY_SHA_FILE")"
 
 # The web build rewrites this tracked output on the server. Only discard it when
 # rebuilding the current checkout reproduces the exact same bytes.
@@ -61,7 +69,9 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
 fi
 
 echo "[2/6] Fast-forward ${LOCAL_HEAD:0:7} -> ${REMOTE_HEAD:0:7}"
-git pull --ff-only "$REMOTE" "$BRANCH"
+if [ "$LOCAL_HEAD" != "$REMOTE_HEAD" ]; then
+    git merge --ff-only "$REMOTE_HEAD"
+fi
 
 echo "[3/6] Install dependencies"
 npm ci
@@ -74,7 +84,21 @@ systemctl --user restart classmanager-app.service
 
 echo "[6/6] Verify health"
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-    if node -e "fetch('http://127.0.0.1:${PORT}/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"; then
+    if node -e '
+        const [port, expectedRevision] = process.argv.slice(1);
+        (async () => {
+            const response = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(3000) });
+            if (!response.ok) return 1;
+            const health = await response.json();
+            if (health.ready !== true || health.revision !== expectedRevision) return 1;
+            console.log(`Application ready. Backup status: ${health.checks?.backup?.status ?? "unknown"}.`);
+            return 0;
+        })().then(code => process.exit(code)).catch(() => process.exit(1));
+    ' "$PORT" "$REMOTE_HEAD"; then
+        marker="$(mktemp "${HEALTHY_SHA_FILE}.XXXXXX")"
+        trap 'rm -f -- "$marker"' EXIT
+        printf '%s\n' "$REMOTE_HEAD" > "$marker"
+        mv -f -- "$marker" "$HEALTHY_SHA_FILE"
         echo "Health check passed on port $PORT."
         echo "Deployed ${REMOTE_HEAD:0:7} from GitHub."
         exit 0

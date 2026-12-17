@@ -226,6 +226,7 @@ const V2_SCHEMA_SQL = `
     );
 
     CREATE INDEX IF NOT EXISTS idx_point_ledger_class_status_seq ON point_ledger(class_id, status, seq DESC);
+    CREATE INDEX IF NOT EXISTS idx_point_ledger_class_status_time ON point_ledger(class_id, status, event_ts_ms);
     CREATE INDEX IF NOT EXISTS idx_point_ledger_enrollment ON point_ledger(class_id, enrollment_id);
 
     CREATE TABLE IF NOT EXISTS exam_archives (

@@ -93,7 +93,7 @@ const buildBackupHealth = ({ backupDir, maxAgeHours, nowMs }) => {
     }
 };
 
-const buildHealthReport = ({ db, dbPath, startedAtMs }) => {
+const buildHealthReport = ({ db, dbPath, startedAtMs, revision }) => {
     const nowMs = Date.now();
     const backupDir = DEFAULT_BACKUP_DIR;
     const maxAgeHours = normalizeBackupMaxAgeHours(process.env.CLASSMANAGER_BACKUP_MAX_AGE_HOURS);
@@ -111,6 +111,7 @@ const buildHealthReport = ({ db, dbPath, startedAtMs }) => {
             status,
             ok: status === 'ok',
             ready: database.ok,
+            ...(revision ? { revision } : {}),
             time: new Date(nowMs).toISOString(),
             uptimeSeconds: Math.max(0, Math.floor((nowMs - startedAtMs) / 1000)),
             checks: {

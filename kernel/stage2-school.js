@@ -1,5 +1,6 @@
 const { getDeploymentSettings } = require('./auth-adapter');
-const { readPluginStorageRow } = require('./v2-store');
+const { readPluginStorageRow, readConfig, readStudents } = require('./v2-store');
+const { buildAttendanceRecordsForResponse, getDateKey } = require('../utils/attendance-records');
 const {
     STANDARD_POINT_CATEGORIES,
     STANDARD_COMP_EVAL_DIMENSIONS,
@@ -23,13 +24,7 @@ const parseJsonSafe = (raw, fallback = null) => {
     }
 };
 
-const formatLocalDate = (ms) => {
-    const d = new Date(Number(ms));
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-};
+const formatLocalDate = (ms) => getDateKey(new Date(Number(ms)));
 
 const parseLocalDateStartMs = (dateStr) => {
     const [y, m, d] = dateStr.split('-').map(Number);
@@ -309,7 +304,7 @@ const createEmptyDimensionBuckets = () => {
     return map;
 };
 
-const aggregateClassesMetrics = (db, { classes, startDate, endDate, startMs, endMs, schoolCompEvalMapping }) => {
+const aggregateClassesMetrics = (db, { classes, startDate, endDate, startMs, endMs, schoolCompEvalMapping, nowMs }) => {
     const categoryTotals = createEmptyCategoryBuckets();
     const dimensionTotals = createEmptyDimensionBuckets();
     const dailyMap = new Map();
@@ -344,6 +339,8 @@ const aggregateClassesMetrics = (db, { classes, startDate, endDate, startMs, end
     let totalAttendanceLeave = 0;
     let totalAttendanceAbsent = 0;
     let activeClassCount = 0;
+    const now = new Date(nowMs);
+    const today = formatLocalDate(nowMs);
 
     const ledgerStmt = db.prepare(`
         SELECT
@@ -354,6 +351,7 @@ const aggregateClassesMetrics = (db, { classes, startDate, endDate, startMs, end
           AND status = 'applied'
           AND event_ts_ms >= ?
           AND event_ts_ms <= ?
+        ORDER BY seq DESC, rowid ASC
     `);
 
     for (const cls of classes) {
@@ -462,14 +460,22 @@ const aggregateClassesMetrics = (db, { classes, startDate, endDate, startMs, end
         let clsAbsent = 0;
 
         if (isPlainObject(attRecords)) {
-            for (const [dateKey, studentMap] of Object.entries(attRecords)) {
+            for (const [dateKey, storedStudentMap] of Object.entries(attRecords)) {
                 if (dateKey < startDate || dateKey > endDate) continue;
-                if (!isPlainObject(studentMap)) continue;
+                if (!isPlainObject(storedStudentMap)) continue;
+                // Only today can use the current roster and schedule to infer missing records.
+                const studentMap = dateKey === today
+                    ? buildAttendanceRecordsForResponse({
+                        attendanceRecords: { [dateKey]: storedStudentMap },
+                        config: readConfig(db, cls.classId),
+                        students: readStudents(db, cls.classId)
+                    }, now, 1)[dateKey] || {}
+                    : storedStudentMap;
                 let dateHasRecord = false;
                 for (const sessionMap of Object.values(studentMap)) {
                     if (!isPlainObject(sessionMap)) continue;
                     for (const rec of Object.values(sessionMap)) {
-                        if (!isPlainObject(rec) || rec.isDerived === true) continue;
+                        if (!isPlainObject(rec) || (dateKey !== today && rec.isDerived === true)) continue;
                         const status = String(rec.status || '').trim();
                         if (!['ok', 'late', 'leave', 'absent'].includes(status)) continue;
                         dateHasRecord = true;
@@ -639,7 +645,8 @@ const buildSchoolDashboard = (db, {
         endDate: dateRange.endDate,
         startMs: dateRange.startMs,
         endMs: dateRange.endMs,
-        schoolCompEvalMapping
+        schoolCompEvalMapping,
+        nowMs
     });
 
     return {
@@ -688,7 +695,8 @@ const buildSchoolClassDetail = (db, {
         endDate: dateRange.endDate,
         startMs: dateRange.startMs,
         endMs: dateRange.endMs,
-        schoolCompEvalMapping
+        schoolCompEvalMapping,
+        nowMs
     });
 
     const classDetail = aggregated.classes[0] || {};

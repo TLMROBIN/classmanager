@@ -152,7 +152,7 @@ const createSafetySnapshot = (dbPath, recoveryDir, dryRun) => {
         return [];
     }
 
-    ensureDir(recoveryDir);
+    if (!dryRun) ensureDir(recoveryDir);
     const saved = [];
 
     console.log('\n封存当前现场到安全目录：');

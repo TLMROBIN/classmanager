@@ -12,6 +12,7 @@ const { ensureSchema } = require('../database/schema');
 const { hashPassword } = require('../utils/password');
 const { ensureOfficialPluginCatalog } = require('../kernel/plugins');
 const { ensureDeploymentSettings } = require('../kernel/auth-adapter');
+const { writeConfig, writeStudents, upsertPluginStorageValue } = require('../kernel/v2-store');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const SERVER_SCRIPT = path.join(ROOT_DIR, 'server.js');
@@ -901,6 +902,56 @@ test('Stage 2 end-to-end: collaboration, ownership transfer, grade promotion, tr
         assert.equal(foreignExamScores, 0, 'school_viewer sandbox must not copy foreign exam_scores');
         assert.equal(foreignWhispers, 0, 'school_viewer sandbox must not copy foreign class_whispers');
     }
+
+    const dateKey = '2026-03-30';
+    const historicalDate = '2026-03-27';
+    const roster = ['准点甲', '迟到乙', '请假丙', '已结算丁', '未打卡戊'];
+    const storedAttendance = {
+        [dateKey]: {
+            [roster[0]]: { morning: { status: 'ok' } },
+            [roster[1]]: { morning: { status: 'late' } },
+            [roster[2]]: { morning: { status: 'leave' } },
+            [roster[3]]: { morning: { status: 'absent' } }
+        },
+        [historicalDate]: {
+            已转班学生: { morning: { status: 'ok' } }
+        }
+    };
+    const sandboxDb = new Database(viewerSandboxPath);
+    try {
+        writeStudents(sandboxDb, null, classIdA, roster.map((name, index) => ({ id: `attendance-${index}`, name })), { emitEvents: false });
+        writeConfig(sandboxDb, classIdA, baseConfigA);
+        const saveAttendance = (records) => upsertPluginStorageValue(sandboxDb, classIdA, 'official.attendance', 'records', records);
+        saveAttendance(storedAttendance);
+
+        const queryAbsences = async (date, hour, minute = 0) => {
+            const now = new Date(2026, 2, 30, hour, minute).getTime();
+            const headers = { Cookie: cookieV, 'X-Test-Session': viewerSessionId, 'X-Test-Now': String(now) };
+            const query = `?startDate=${date}&endDate=${date}`;
+            const detail = await request(baseUrl, `/api/school/dashboard/classes/${classIdA}${query}`, { headers });
+            assert.equal(detail.status, 200);
+            const dashboard = await request(baseUrl, `/api/school/dashboard${query}`, { headers });
+            assert.equal(dashboard.status, 200);
+            const attendance = detail.body.attendance;
+            assert.deepEqual(dashboard.body.classes.find((cls) => cls.classId === classIdA).attendance, attendance);
+            return attendance;
+        };
+        assert.equal((await queryAbsences(dateKey, 9, 2)).absent, 1, 'grace period includes its endpoint');
+        assert.deepEqual(await queryAbsences(dateKey, 10), {
+            ok: 1, late: 1, leave: 1, absent: 2, totalRecords: 5, attendanceRate: 50, punctualRate: 25
+        });
+        assert.equal((await queryAbsences(historicalDate, 10)).absent, 0, 'historical transfers do not generate absences');
+        const attendanceRow = sandboxDb.prepare("SELECT storage_value FROM plugin_storage WHERE class_id = ? AND plugin_id = 'official.attendance' AND storage_key = 'records'");
+        assert.deepEqual(JSON.parse(attendanceRow.get(classIdA).storage_value), storedAttendance);
+        writeConfig(sandboxDb, classIdA, { ...baseConfigA, frozen: true });
+        assert.equal((await queryAbsences(dateKey, 10)).absent, 1, 'frozen classes do not infer absences');
+        writeConfig(sandboxDb, classIdA, baseConfigA);
+        saveAttendance({ [dateKey]: { [roster[2]]: { morning: { status: 'leave' } } } });
+        assert.equal((await queryAbsences(dateKey, 10)).absent, 0, 'at least one present record is required');
+    } finally {
+        sandboxDb.close();
+    }
+
     await request(baseUrl, `/api/test-sessions/${viewerSessionId}`, {
         method: 'DELETE',
         headers: { Cookie: cookieV }
