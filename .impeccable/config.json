@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "bounce-easing",
+        "value": "animate-bounce",
+        "files": [
+          "tests/ui-contract.test.js"
+        ],
+        "createdAt": "2026-12-17T10:19:37.138Z",
+        "reason": "Agent: tests/ui-contract.test.js assert.doesNotMatch rejects animate-bounce-in in the application stylesheet."
+      }
+    ]
+  }
+}
