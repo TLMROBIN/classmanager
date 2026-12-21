@@ -768,8 +768,11 @@ test('Stage 1 three-end architecture end-to-end verification', async (t) => {
         const zwExams = await requestApi(baseUrl, '/api/student/exams', { headers: { Cookie: zwCookie } });
         assert.equal(zwExams.status, 200);
         assert.equal(zwExams.body.exams.length, 1);
-        assert.equal(zwExams.body.exams[0].record.totalAssigned, 625.5);
-        assert.equal(JSON.stringify(zwExams.body).includes('540'), false);
+        assert.deepEqual(Object.keys(zwExams.body).sort(), ['exams', 'studentName', 'success']);
+        const [ownExam] = zwExams.body.exams;
+        assert.deepEqual(Object.keys(ownExam).sort(), ['examDate', 'id', 'name', 'rank', 'record', 'ts']);
+        assert.deepEqual(ownExam.record, { totalAssigned: 625.5, chinese: 112, math: 138, totalClassRank: 2 });
+        assert.deepEqual(ownExam.rank, { c: 2, g: 18 });
 
         const zwWhispers = await requestApi(baseUrl, '/api/student/whispers', { headers: { Cookie: zwCookie } });
         assert.equal(zwWhispers.status, 200);
