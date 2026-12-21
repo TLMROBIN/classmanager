@@ -110,6 +110,11 @@ const registerCampusSsoRoutes = ({
         if (!canAcceptCampusScheme(req)) {
             return sendCampusHtml(res, '<p>中控平台登录要求通过 HTTPS 接入，请联系管理员检查网关配置。</p>', 503);
         }
+        if (req.headers['x-cm-campus-token'] === undefined
+            && !Object.prototype.hasOwnProperty.call(req.query || {}, 'token')) {
+            res.clearCookie(CAMPUS_CONFIRM_COOKIE_NAME, confirmCookieOptions(req, false));
+            return sendCampusHtml(res, '<p>缺少中控登录票据，请从学校中控平台重新打开班级管理系统。</p>', 401);
+        }
 
         const headerToken = typeof req.headers['x-cm-campus-token'] === 'string'
             ? req.headers['x-cm-campus-token'].trim()

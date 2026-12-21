@@ -573,6 +573,10 @@ test('Campus control platform SSO (getTokenInfo + roster + pending pool) under /
         assert.equal(postUnc.status, 404);
         assert.match(postUnc.text, /九年级9班.*暂未开通/);
 
+        const missingTicket = await request(baseUrl, `${BASE_PATH}/sso`);
+        assert.equal(missingTicket.status, 401);
+        assert.equal(missingTicket.headers.get('location'), null);
+
         // Rejected on /sso -> 303 /sso/confirm?error=invalid
         for (const badToken of ['tok_bad_scid', 'tok_bad_proj', 'tok_bad_role', 'tok_bad_name', 'tok_s_blocked', 'nonexistent']) {
             const badPrep = await request(baseUrl, `${BASE_PATH}/sso?token=${badToken}`);
