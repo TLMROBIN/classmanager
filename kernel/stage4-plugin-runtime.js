@@ -131,7 +131,7 @@ const loadInstalledL3Plugin = (db, classId, pluginId, kernelVersion = KERNEL_VER
     if (!cleanClassId) {
         return { ok: false, status: 400, code: 'CLASS_ID_REQUIRED', error: '缺少班级标识' };
     }
-    if (!cleanPluginId || cleanPluginId.startsWith('official.')) {
+    if (!cleanPluginId || cleanPluginId.startsWith('official.') || cleanPluginId.startsWith('rules.')) {
         return { ok: false, status: 400, code: 'NOT_L3_PLUGIN', error: '仅支持 L3 自定义插件运行时' };
     }
 

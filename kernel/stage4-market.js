@@ -9,6 +9,7 @@ const {
     getDeploymentSettings,
     ensureDeploymentSettings
 } = require('./auth-adapter');
+const { validateRuleDefinitions } = require('./stage3-rules-engine');
 const { bumpClassMetaUpdatedAt } = require('./ledger-service');
 
 const VALID_MAINTENANCE_STATUSES = new Set(['active', 'unmaintained', 'withdrawn']);
@@ -52,7 +53,7 @@ const canonicalizeValue = (value) => {
         return value.map((item) => (item === undefined ? null : canonicalizeValue(item)));
     }
     if (isPlainObject(value)) {
-        const sorted = {};
+        const sorted = Object.create(null);
         for (const key of Object.keys(value).sort()) {
             if (value[key] === undefined) continue;
             sorted[key] = canonicalizeValue(value[key]);
@@ -112,8 +113,63 @@ const verifyOfficialPluginSignature = (pkg, signature, secret) => {
     return crypto.timingSafeEqual(actualBuf, expectedBuf);
 };
 
+const isRulePackage = (pkg) => pkg?.apiVersion === 'cm-rule/v1';
+const isRulePluginId = (id) => typeof id === 'string' && /^rules\.[a-z0-9-]{2,40}$/.test(id);
+
+const validateMarketPackage = (pkg, { kernelVersion }) => {
+    if (!isRulePackage(pkg)) return validatePluginPackage(pkg, { kernelVersion });
+
+    const validation = validateRuleDefinitions(pkg.rules, []);
+    const errors = [...validation.errors];
+    if (!isRulePluginId(pkg.pluginId)) errors.push('规则插件 ID 必须使用 rules. 前缀及小写字母、数字或连字符');
+    if (!isValidSemver(pkg.version)) errors.push('请填写三段式规则包版本号');
+    if (!isKernelCompatSatisfied(pkg.kernelCompat, kernelVersion)) errors.push('规则包与当前底座版本不兼容');
+    if (typeof pkg.name !== 'string' || !pkg.name.trim() || pkg.name.length > 60) errors.push('规则包名称必须为 1 至 60 字');
+    if (pkg.description !== undefined && (typeof pkg.description !== 'string' || pkg.description.length > 240)) {
+        errors.push('规则包说明不能超过 240 字');
+    }
+    const fields = ['apiVersion', 'pluginId', 'version', 'kernelCompat', 'name', 'description', 'rules', 'signature'];
+    if (Object.keys(pkg).some((key) => !fields.includes(key))) errors.push('离线规则包只允许规则和发布说明，不能携带班级数据');
+    if (!validation.rules.length || validation.rules.some((rule) =>
+        !rule.when.schedule || rule.then.some((action) => action.action !== 'ledger.adjust')
+    )) errors.push('离线规则包仅支持定时积分规则');
+    const ids = Array.isArray(pkg.rules) ? pkg.rules.map((rule) => rule?.id) : [];
+    if (ids.some((id) => typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,32}$/.test(id)) || new Set(ids).size !== ids.length) {
+        errors.push('每条规则必须有唯一且稳定的 ID（1 至 32 位字母、数字、下划线或连字符）');
+    }
+    if (Buffer.byteLength(JSON.stringify(pkg), 'utf8') > 256 * 1024) errors.push('离线规则包不能超过 256 KB');
+    return { valid: errors.length === 0, errors, warnings: validation.warnings, rules: validation.rules };
+};
+
+const ruleSignPayload = ({ signature, ...pkg }) => Buffer.from(JSON.stringify(canonicalizeValue(pkg)));
+
+const readRuleKey = (pem, readKey) => {
+    if (!pem) return null;
+    try {
+        const key = readKey(pem);
+        return key.asymmetricKeyType === 'ed25519' ? key : null;
+    } catch (_) {
+        return null;
+    }
+};
+
+const verifyRuleSignature = (pkg, signature) => {
+    if (typeof signature !== 'string' || !/^ed25519:[A-Za-z0-9_-]{86}$/.test(signature)) return false;
+    const localKey = readRuleKey(process.env.CLASSMANAGER_RULE_SIGNING_KEY, crypto.createPrivateKey);
+    const trustedKey = readRuleKey(process.env.CLASSMANAGER_RULE_TRUSTED_KEY, crypto.createPublicKey);
+    const bytes = Buffer.from(signature.slice('ed25519:'.length), 'base64url');
+    return [localKey && crypto.createPublicKey(localKey), trustedKey].some(
+        (key) => key && crypto.verify(null, ruleSignPayload(pkg), key, bytes)
+    );
+};
+
+const verifyMarketSignature = (pkg, signature, secret) => isRulePackage(pkg)
+    ? verifyRuleSignature(pkg, signature)
+    : verifyOfficialPluginSignature(pkg, signature, secret);
+
 const reconstructPackageFromRow = (row) => {
     const manifest = parseJsonSafe(row.manifest_json, {}) || {};
+    if (isRulePackage(manifest)) return manifest;
     return {
         ...manifest,
         apiVersion: manifest.apiVersion || 'cm-plugin/v1',
@@ -175,9 +231,14 @@ const resolveRowMarketChannel = (row) => {
     return null;
 };
 
-const isPackageRowAccessibleToClass = (row, { installedVersion = null, deploymentMode = 'personal' } = {}) => {
+const isOwnedOfflineRule = (row, teacherId) => row.source === 'imported'
+    && isRulePluginId(row.plugin_id)
+    && teacherId != null
+    && Number(row.author_teacher_id) === Number(teacherId);
+
+const isPackageRowAccessibleToClass = (row, { installedVersion = null, deploymentMode = 'personal', teacherId = null } = {}) => {
     if (!row) return false;
-    if (installedVersion && row.version === installedVersion) {
+    if (isOwnedOfflineRule(row, teacherId) || (installedVersion && row.version === installedVersion)) {
         return true;
     }
     const rowChannel = resolveRowMarketChannel(row);
@@ -192,6 +253,7 @@ const isPackageRowAccessibleToClass = (row, { installedVersion = null, deploymen
 const listMarketPlugins = (db, {
     classId = null,
     channel = 'all',
+    teacherId = null,
     deploymentMode = null,
     kernelVersion = KERNEL_VERSION,
     signingSecret = ''
@@ -223,12 +285,13 @@ const listMarketPlugins = (db, {
         FROM plugin_packages
         WHERE source IN ('official_market', 'school_market')
            OR visibility IN ('official', 'school_market')
+           OR (source = 'imported' AND plugin_id LIKE 'rules.%' AND author_teacher_id = ?)
         ORDER BY plugin_id ASC, created_at DESC, rowid DESC
-    `).all();
+    `).all(teacherId);
 
     const visibleRows = allMarketRows.filter((row) => {
         const rowChannel = resolveRowMarketChannel(row);
-        if (!rowChannel) return false;
+        if (!rowChannel) return channelFilter === 'all' && isOwnedOfflineRule(row, teacherId);
         if (rowChannel === 'school_market' && effectiveMode !== 'school') return false;
         if (channelFilter !== 'all' && rowChannel !== channelFilter) return false;
         return true;
@@ -270,7 +333,7 @@ const listMarketPlugins = (db, {
             ? latestRow.maintenance_status
             : 'active';
         const signatureValid = latestRow.signature
-            ? verifyOfficialPluginSignature(latestPkg, latestRow.signature, effectiveSecret)
+            ? verifyMarketSignature(latestPkg, latestRow.signature, effectiveSecret)
             : false;
 
         const installedRow = installedMap.get(pluginId) || null;
@@ -295,7 +358,7 @@ const listMarketPlugins = (db, {
                 ? r.maintenance_status
                 : 'active';
             const rSigValid = r.signature
-                ? verifyOfficialPluginSignature(rPkg, r.signature, effectiveSecret)
+                ? verifyMarketSignature(rPkg, r.signature, effectiveSecret)
                 : false;
 
             return {
@@ -318,6 +381,7 @@ const listMarketPlugins = (db, {
 
         plugins.push({
             pluginId,
+            kind: isRulePackage(latestManifest) ? 'rule' : 'plugin',
             name: latestManifest.name || pluginId,
             description: latestManifest.description || '',
             category: latestManifest.category || 'custom',
@@ -374,13 +438,13 @@ const ensureClassExists = (db, classId) => {
     return cls || null;
 };
 
-const validateMarketInstallableRow = ({ row, deploymentMode, kernelVersion }) => {
+const validateMarketInstallableRow = ({ row, deploymentMode, kernelVersion, teacherId }) => {
     if (!row) {
         return { ok: false, status: 404, code: 'PLUGIN_NOT_FOUND', error: '未在插件市场中找到指定插件' };
     }
 
     const rowChannel = resolveRowMarketChannel(row);
-    if (!rowChannel) {
+    if (!rowChannel && !isOwnedOfflineRule(row, teacherId)) {
         return {
             ok: false,
             status: 403,
@@ -407,6 +471,9 @@ const validateMarketInstallableRow = ({ row, deploymentMode, kernelVersion }) =>
     }
 
     const manifest = parseJsonSafe(row.manifest_json, {}) || {};
+    if (isRulePackage(manifest) && !verifyRuleSignature(manifest, row.signature)) {
+        return { ok: false, status: 403, code: 'RULE_REVIEW_REQUIRED', error: '规则包签名无效或签发方未受信任' };
+    }
     const { requiresSatisfied, requiresReason } = evaluatePackageRequirements(manifest, deploymentMode);
     if (!requiresSatisfied) {
         return {
@@ -435,6 +502,7 @@ const validateMarketInstallableRow = ({ row, deploymentMode, kernelVersion }) =>
  */
 const installMarketPlugin = (db, {
     classId,
+    teacherId = null,
     pluginId,
     version = null,
     nowMs = Date.now(),
@@ -465,8 +533,9 @@ const installMarketPlugin = (db, {
         const allRows = db.prepare(`
             SELECT * FROM plugin_packages
             WHERE plugin_id = ?
-              AND (source IN ('official_market', 'school_market') OR visibility IN ('official', 'school_market'))
-        `).all(cleanPluginId);
+              AND (source IN ('official_market', 'school_market') OR visibility IN ('official', 'school_market')
+                OR (source = 'imported' AND plugin_id LIKE 'rules.%' AND author_teacher_id = ?))
+        `).all(cleanPluginId, teacherId);
         if (allRows.length === 0) {
             return { ok: false, status: 404, code: 'PLUGIN_NOT_FOUND', error: `未在市场中找到插件 ${cleanPluginId}` };
         }
@@ -483,8 +552,14 @@ const installMarketPlugin = (db, {
         targetRow = visibleRows.find((r) => r.maintenance_status !== 'withdrawn') || visibleRows[0];
     }
 
-    const check = validateMarketInstallableRow({ row: targetRow, deploymentMode, kernelVersion });
+    const check = validateMarketInstallableRow({ row: targetRow, deploymentMode, kernelVersion, teacherId });
     if (!check.ok) return check;
+
+    if (isRulePackage(check.manifest) && db.prepare(
+        'SELECT 1 FROM class_plugins WHERE class_id = ? AND plugin_id = ?'
+    ).get(classId, cleanPluginId)) {
+        return { ok: false, status: 409, code: 'RULE_MANUAL_UPGRADE_REQUIRED', error: '本班已安装该规则包，请使用手动升级' };
+    }
 
     const ts = Number(nowMs) || Date.now();
     const defaultCfg = buildDefaultPluginConfig(check.manifest.configSchema);
@@ -528,6 +603,7 @@ const installMarketPlugin = (db, {
  */
 const upgradeInstalledPlugin = (db, {
     classId,
+    teacherId = null,
     pluginId,
     targetVersion = null,
     nowMs = Date.now(),
@@ -567,12 +643,13 @@ const upgradeInstalledPlugin = (db, {
         const candidates = db.prepare(`
             SELECT * FROM plugin_packages
             WHERE plugin_id = ?
-              AND (source IN ('official_market', 'school_market') OR visibility IN ('official', 'school_market'))
-        `).all(cleanPluginId);
+              AND (source IN ('official_market', 'school_market') OR visibility IN ('official', 'school_market')
+                OR (source = 'imported' AND plugin_id LIKE 'rules.%' AND author_teacher_id = ?))
+        `).all(cleanPluginId, teacherId);
         candidates.sort((a, b) => compareSemver(b.version, a.version));
         targetRow = candidates.find((row) => {
             if (compareSemver(row.version, installed.version) <= 0) return false;
-            const res = validateMarketInstallableRow({ row, deploymentMode, kernelVersion });
+            const res = validateMarketInstallableRow({ row, deploymentMode, kernelVersion, teacherId });
             return res.ok;
         }) || null;
         if (!targetRow) {
@@ -594,7 +671,7 @@ const upgradeInstalledPlugin = (db, {
         };
     }
 
-    const check = validateMarketInstallableRow({ row: targetRow, deploymentMode, kernelVersion });
+    const check = validateMarketInstallableRow({ row: targetRow, deploymentMode, kernelVersion, teacherId });
     if (!check.ok) return check;
 
     const ts = Number(nowMs) || Date.now();
@@ -649,6 +726,9 @@ const publishPluginToSchoolMarket = (db, {
     const cleanPluginId = String(pluginId || '').trim();
     if (!cleanPluginId) {
         return { ok: false, status: 400, code: 'PLUGIN_ID_REQUIRED', error: '请指定 pluginId' };
+    }
+    if (isRulePluginId(cleanPluginId)) {
+        return { ok: false, status: 403, code: 'RULE_SCHOOL_REVIEW_REQUIRED', error: '离线规则包须提交学校审核，不能直接发布' };
     }
     if (cleanPluginId.startsWith('official.')) {
         return { ok: false, status: 400, code: 'OFFICIAL_PLUGIN_NOT_PUBLISHABLE', error: '官方核心插件不可重复发布至本校市场' };
@@ -775,7 +855,7 @@ const importOfflinePluginPackage = (db, {
     operatorUser = null,
     signingSecret = ''
 }) => {
-    const validation = validatePluginPackage(pkg, { kernelVersion });
+    const validation = validateMarketPackage(pkg, { kernelVersion });
     if (!validation.valid) {
         return {
             ok: false,
@@ -787,6 +867,7 @@ const importOfflinePluginPackage = (db, {
         };
     }
 
+    const rulePackage = isRulePackage(pkg);
     const deploymentMode = getDeploymentSettings(db).mode;
     const { requiresSatisfied, requiresReason } = evaluatePackageRequirements(pkg, deploymentMode);
     if (!requiresSatisfied) {
@@ -806,7 +887,14 @@ const importOfflinePluginPackage = (db, {
     const cleanVersion = String(pkg.version).trim();
     const rawSignature = typeof pkg.signature === 'string' && pkg.signature.trim() ? pkg.signature.trim() : null;
     const effectiveSecret = resolveMarketSigningSecret(signingSecret);
-    const signatureValid = rawSignature ? verifyOfficialPluginSignature(pkg, rawSignature, effectiveSecret) : false;
+    const signatureValid = rawSignature ? verifyMarketSignature(pkg, rawSignature, effectiveSecret) : false;
+    if (rulePackage && !signatureValid) {
+        return { ok: false, status: 403, code: 'RULE_REVIEW_REQUIRED', error: '签名无效、未审核或签发方未受信任；有来源依据的规则请先提交学校审核' };
+    }
+    const alreadyInstalled = rulePackage && classId && db.prepare(
+        'SELECT 1 FROM class_plugins WHERE class_id = ? AND plugin_id = ?'
+    ).get(classId, cleanPluginId);
+    if (alreadyInstalled) autoInstall = false;
 
     const existingRow = db.prepare(`
         SELECT *
@@ -825,7 +913,9 @@ const importOfflinePluginPackage = (db, {
     }
 
     const isIdenticalPayload = existingRow
-        ? buildCanonicalPluginSignPayload(pkg) === buildCanonicalPluginSignPayload(reconstructPackageFromRow(existingRow))
+        ? (rulePackage
+            ? ruleSignPayload(pkg).equals(ruleSignPayload(reconstructPackageFromRow(existingRow)))
+            : buildCanonicalPluginSignPayload(pkg) === buildCanonicalPluginSignPayload(reconstructPackageFromRow(existingRow)))
         : false;
     const isMarketProtectedRow = Boolean(
         existingRow
@@ -835,6 +925,12 @@ const importOfflinePluginPackage = (db, {
         )
     );
 
+    if (rulePackage && existingRow && (
+        !isIdenticalPayload || existingRow.signature !== rawSignature
+        || (existingRow.source === 'imported' && !isOwnedOfflineRule(existingRow, operatorUser?.id))
+    )) {
+        return { ok: false, status: 409, code: 'PLUGIN_VERSION_CONFLICT', error: '此规则包版本已存在，无法替换或改属' };
+    }
     if (isMarketProtectedRow && !isIdenticalPayload) {
         return {
             ok: false,
@@ -863,8 +959,8 @@ const importOfflinePluginPackage = (db, {
     delete manifest.uiCode;
     delete manifest.signature;
 
-    const authorName = String(pkg.authorName || pkg.author || operatorUser?.username || '离线导入').trim().slice(0, 80);
-    const maintainerName = String(pkg.maintainerName || pkg.maintainer?.name || authorName).trim().slice(0, 80);
+    const authorName = rulePackage ? '已审核规则' : String(pkg.authorName || pkg.author || operatorUser?.username || '离线导入').trim().slice(0, 80);
+    const maintainerName = rulePackage ? '签发学校' : String(pkg.maintainerName || pkg.maintainer?.name || authorName).trim().slice(0, 80);
     const ts = Number(nowMs) || Date.now();
 
     const targetSource = isMarketProtectedRow ? existingRow.source : 'imported';
@@ -897,8 +993,8 @@ const importOfflinePluginPackage = (db, {
                 pkg.kernelCompat,
                 rawSignature,
                 JSON.stringify(manifest),
-                pkg.serverCode,
-                pkg.uiCode
+                pkg.serverCode || '',
+                pkg.uiCode || ''
             );
         }
 
@@ -942,7 +1038,7 @@ const importOfflinePluginPackage = (db, {
 /**
  * Export a plugin package as a standalone .cmplugin.json payload.
  */
-const exportPluginOfflinePackage = (db, { classId = null, pluginId, version = null }) => {
+const exportPluginOfflinePackage = (db, { classId = null, pluginId, version = null, teacherId = null }) => {
     const cleanPluginId = String(pluginId || '').trim();
     if (!cleanPluginId) {
         return { ok: false, status: 400, code: 'PLUGIN_ID_REQUIRED', error: '请指定 pluginId' };
@@ -980,14 +1076,14 @@ const exportPluginOfflinePackage = (db, { classId = null, pluginId, version = nu
             WHERE plugin_id = ? AND version = ?
             LIMIT 1
         `).get(cleanPluginId, targetVersion);
-        if (candidate && isPackageRowAccessibleToClass(candidate, { installedVersion, deploymentMode })) {
+        if (candidate && isPackageRowAccessibleToClass(candidate, { installedVersion, deploymentMode, teacherId })) {
             row = candidate;
         }
     } else {
         const rows = db.prepare(`
             SELECT * FROM plugin_packages
             WHERE plugin_id = ?
-        `).all(cleanPluginId).filter((candidate) => isPackageRowAccessibleToClass(candidate, { installedVersion, deploymentMode }));
+        `).all(cleanPluginId).filter((candidate) => isPackageRowAccessibleToClass(candidate, { installedVersion, deploymentMode, teacherId }));
         rows.sort((a, b) => compareSemver(b.version, a.version));
         row = rows[0] || null;
     }
@@ -997,6 +1093,13 @@ const exportPluginOfflinePackage = (db, { classId = null, pluginId, version = nu
     }
 
     const pkg = reconstructPackageFromRow(row);
+    if (isRulePackage(pkg)) {
+        return {
+            ok: true,
+            filename: `${row.plugin_id}-${row.version}.cmrule.json`,
+            package: { ...pkg, signature: row.signature }
+        };
+    }
     if (row.author_name && !pkg.authorName) {
         pkg.authorName = row.author_name;
     }
@@ -1225,7 +1328,7 @@ const submitPluginToMarket = (db, {
         return { ok: false, status: 400, code: 'OFFICIAL_PLUGIN_NOT_SUBMITTABLE', error: '官方核心插件不可投稿' };
     }
 
-    const validation = validatePluginPackage(targetPkg, { kernelVersion });
+    const validation = validateMarketPackage(targetPkg, { kernelVersion });
     if (!validation.valid) {
         return {
             ok: false,
@@ -1246,7 +1349,14 @@ const submitPluginToMarket = (db, {
     const cleanNote = String(note || '').trim().slice(0, 500);
 
     const payloadToStore = { ...targetPkg };
-    if (cleanNote && !payloadToStore.submitterNote) {
+    if (isRulePackage(targetPkg)) {
+        if (cleanChannel !== 'school_market') {
+            return { ok: false, status: 400, code: 'RULE_SCHOOL_REVIEW_REQUIRED', error: '离线规则包必须通过本校市场审核' };
+        }
+        // Keep only validated rule data in the signed release, with reviewer notes kept on the submission.
+        delete payloadToStore.signature;
+        payloadToStore.rules = validation.rules;
+    } else if (cleanNote && !payloadToStore.submitterNote) {
         payloadToStore.submitterNote = cleanNote;
     }
 
@@ -1305,7 +1415,7 @@ const listMarketSubmissions = (db, { status = null, submitterTeacherId = null } 
 };
 
 /**
- * Admin review of a market submission; approving official_market auto-signs with HMAC-SHA256.
+ * Review a market submission and sign packages eligible for offline distribution.
  */
 const reviewMarketSubmission = (db, {
     submissionId,
@@ -1352,7 +1462,7 @@ const reviewMarketSubmission = (db, {
     }
 
     const pkg = parseJsonSafe(row.package_json, null);
-    const validation = validatePluginPackage(pkg, { kernelVersion });
+    const validation = validateMarketPackage(pkg, { kernelVersion });
     if (!validation.valid) {
         return {
             ok: false,
@@ -1368,9 +1478,21 @@ const reviewMarketSubmission = (db, {
     const targetVisibility = targetChannel === 'school_market' ? 'school_market' : 'official';
 
     const effectiveSecret = resolveMarketSigningSecret(signingSecret);
-    const signature = targetChannel === 'official_market' && effectiveSecret
+    let signature = targetChannel === 'official_market' && effectiveSecret
         ? signOfficialPluginPackage(pkg, effectiveSecret)
         : null;
+    const rulePackage = isRulePackage(pkg);
+    if (rulePackage) {
+        if (targetChannel !== 'school_market' || getDeploymentSettings(db).mode !== 'school') {
+            return { ok: false, status: 403, code: 'RULE_SCHOOL_REVIEW_REQUIRED', error: '离线规则包须由学校实例审核签发' };
+        }
+        const key = readRuleKey(process.env.CLASSMANAGER_RULE_SIGNING_KEY, crypto.createPrivateKey);
+        if (!key) return { ok: false, status: 503, code: 'RULE_SIGNING_NOT_CONFIGURED', error: '本校未配置离线规则签发密钥' };
+        const existing = db.prepare('SELECT signature FROM plugin_packages WHERE plugin_id = ? AND version = ?')
+            .get(pkg.pluginId, pkg.version);
+        if (existing) return { ok: false, status: 409, code: 'PLUGIN_VERSION_CONFLICT', error: '此规则版本已发布，请提交新版本' };
+        signature = `ed25519:${crypto.sign(null, ruleSignPayload(pkg), key).toString('base64url')}`;
+    }
 
     const manifest = { ...pkg };
     delete manifest.serverCode;
@@ -1379,8 +1501,8 @@ const reviewMarketSubmission = (db, {
 
     const cleanPluginId = String(pkg.pluginId).trim();
     const cleanVersion = String(pkg.version).trim();
-    const authorName = String(pkg.authorName || row.submitter_name || '社区作者').trim().slice(0, 80);
-    const maintainerName = String(pkg.maintainerName || pkg.maintainer?.name || authorName).trim().slice(0, 80);
+    const authorName = rulePackage ? '已审核规则' : String(pkg.authorName || row.submitter_name || '社区作者').trim().slice(0, 80);
+    const maintainerName = rulePackage ? '签发学校' : String(pkg.maintainerName || pkg.maintainer?.name || authorName).trim().slice(0, 80);
 
     db.transaction(() => {
         db.prepare(`
@@ -1413,8 +1535,8 @@ const reviewMarketSubmission = (db, {
             pkg.kernelCompat,
             signature,
             JSON.stringify(manifest),
-            pkg.serverCode,
-            pkg.uiCode
+            pkg.serverCode || '',
+            pkg.uiCode || ''
         );
 
         db.prepare(`

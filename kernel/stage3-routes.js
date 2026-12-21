@@ -579,7 +579,9 @@ const registerStage3Routes = ({
         const pkg = isPlainObject(req.body?.cmrule)
             ? req.body.cmrule
             : (isPlainObject(req.body?.package) ? req.body.package : req.body);
-        const result = importClassCmRulePackage(store.db, classId, pkg, getRequestNow(req).getTime());
+        const result = importClassCmRulePackage(store.db, classId, pkg, getRequestNow(req).getTime(), {
+            allowMarketDraft: Boolean(req.testSession)
+        });
         if (!result.ok) {
             return res.status(result.status || 400).json({
                 error: result.error,
@@ -723,7 +725,9 @@ const registerStage3Routes = ({
             classId,
             draftId: req.params.id,
             nowMs: getRequestNow(req).getTime(),
-            importCmRuleFn: importClassCmRulePackage,
+            importCmRuleFn: (db, id, pkg, now) => importClassCmRulePackage(db, id, pkg, now, {
+                allowMarketDraft: Boolean(req.testSession)
+            }),
             ownerTeacherId: req.user.id,
             ownerUsername: req.user.username,
             kernelVersion: KERNEL_VERSION

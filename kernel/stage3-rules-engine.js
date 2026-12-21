@@ -1101,10 +1101,19 @@ const exportClassCmRulePackage = (db, classId) => {
 /**
  * Validate and transactionally merge-import a cm-rule/v1 package into a class.
  */
-const importClassCmRulePackage = (db, classId, cmRulePkg, nowMs = Date.now()) => {
+const importClassCmRulePackage = (db, classId, cmRulePkg, nowMs = Date.now(), { allowMarketDraft = false } = {}) => {
     const safeNow = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
     if (!isPlainObject(cmRulePkg)) {
         return { ok: false, status: 400, code: 'INVALID_CMRULE_PACKAGE', errors: ['规则包必须是 JSON 对象'], error: '规则包必须是 JSON 对象' };
+    }
+
+    if (!allowMarketDraft && typeof cmRulePkg.pluginId === 'string' && cmRulePkg.pluginId.startsWith('rules.')) {
+        return {
+            ok: false,
+            status: 403,
+            code: 'RULE_REVIEW_REQUIRED',
+            error: '版本化规则包请通过插件市场审核和安装，草稿可在测试模式演练'
+        };
     }
 
     const byteSize = Buffer.byteLength(JSON.stringify(cmRulePkg), 'utf8');
@@ -1381,7 +1390,18 @@ const runScheduledRules = ({
     const dateKey = formatLocalDateKey(safeNow);
     const currentMinutes = nowDate.getHours() * 60 + nowDate.getMinutes();
 
-    const rules = listClassRules(db, classId).filter((rule) => (
+    const reviewedRules = db.prepare(`
+        SELECT cp.plugin_id, pp.manifest_json
+        FROM class_plugins cp
+        JOIN plugin_packages pp ON pp.plugin_id = cp.plugin_id AND pp.version = cp.version
+        WHERE cp.class_id = ? AND cp.enabled = 1 AND cp.plugin_id LIKE 'rules.%'
+        ORDER BY cp.plugin_id
+    `).all(classId).flatMap(({ plugin_id, manifest_json }) => {
+        const manifest = parseJsonSafe(manifest_json, null);
+        if (manifest?.apiVersion !== 'cm-rule/v1' || !Array.isArray(manifest.rules)) return [];
+        return manifest.rules.map((rule) => ({ ...rule, id: `${plugin_id}/${rule.id}` }));
+    });
+    const rules = [...listClassRules(db, classId), ...reviewedRules].filter((rule) => (
         rule && rule.enabled !== false && typeof rule.when?.schedule === 'string' && SCHEDULE_REGEX.test(rule.when.schedule)
     ));
 

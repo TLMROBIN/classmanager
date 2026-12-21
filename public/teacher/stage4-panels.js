@@ -177,7 +177,7 @@
 
             // 离线包导入
             const [offlineText, setOfflineText] = useState('');
-            const [offlineAutoInstall, setOfflineAutoInstall] = useState(true);
+            const [offlineAutoInstall, setOfflineAutoInstall] = useState(false);
             const [offlineImportResult, setOfflineImportResult] = useState(null);
 
             // 社区投稿表单
@@ -335,8 +335,9 @@
                     }
                     const payload = res.data?.pkg || res.data?.package || res.data;
                     const formatted = JSON.stringify(payload, null, 2);
-                    downloadTextFile(`${pluginId}${version ? `-v${version}` : ''}.cmplugin.json`, formatted, 'application/json;charset=utf-8');
-                    showToast('success', `已导出离线插件包 ${pluginId}.cmplugin.json`);
+                    const filename = res.data?.filename || `${pluginId}.cmplugin.json`;
+                    downloadTextFile(filename, formatted, 'application/json;charset=utf-8');
+                    showToast('success', `已导出 ${filename}`);
                 } catch (err) {
                     showToast('error', err.message || '导出离线包失败');
                 } finally {
@@ -390,7 +391,7 @@
                     if (valid) {
                         await loadMarketAndRunnable(channel);
                         if (typeof refreshParentClassData === 'function') await refreshParentClassData();
-                        showToast('success', d.installed || offlineAutoInstall ? '离线插件包校验通过并已锁定安装' : '离线插件包校验通过并已入库');
+                        showToast('success', d.installed ? '离线插件包校验通过并已锁定安装' : '已导入，请在全部渠道查看并选择安装或手动升级');
                     } else {
                         showToast('error', d.error || '离线包 Gatekeeper 校验未通过');
                     }
@@ -414,25 +415,22 @@
                 showToast('success', `已填充投稿信息：${item.name || item.pluginId}，请在下方补充说明并提交`);
             };
 
-            const handleSubmitToMarket = async () => {
-                if (!submitPluginId.trim() || !submitVersion.trim()) {
+            const handleSubmitToMarket = async (submitRuleFile = false) => {
+                if (!submitRuleFile && (!submitPluginId.trim() || !submitVersion.trim())) {
                     showToast('error', '请填写要投稿的插件 ID 与版本号');
                     return;
                 }
                 setBusy(true);
                 try {
-                    await apiRequest('/api/teacher/market/submissions', {
-                        method: 'POST',
-                        body: {
-                            pluginId: submitPluginId.trim(),
-                            version: submitVersion.trim(),
-                            targetChannel: submitChannel,
-                            note: submitNote.trim()
-                        }
-                    });
+                    const metadata = { note: submitNote.trim() };
+                    const body = submitRuleFile
+                        ? { ...metadata, targetChannel: 'school_market', pkg: JSON.parse(offlineText) }
+                        : { ...metadata, targetChannel: submitChannel, pluginId: submitPluginId.trim(), version: submitVersion.trim() };
+                    if (submitRuleFile && body.pkg?.apiVersion !== 'cm-rule/v1') throw new Error('请选择版本化 .cmrule.json 文件');
+                    await apiRequest('/api/teacher/market/submissions', { method: 'POST', body });
                     setSubmitNote('');
                     await loadMarketAndRunnable(channel);
-                    showToast('success', '已提交社区/官方市场投稿审核申请');
+                    showToast('success', '已提交市场审核');
                 } catch (err) {
                     showToast('error', err.message || '提交市场投稿失败');
                 } finally {
@@ -688,7 +686,7 @@
                                     ),
 
                                     h('div', { className: 'flex flex-wrap items-center gap-2 pt-2 border-t border-gray-100' },
-                                        !isSameInstalled && h('button', {
+                                        !isSameInstalled && !(item.kind === 'rule' && installedVersion) && h('button', {
                                             type: 'button',
                                             disabled: busy || isWithdrawn || !compatible || !requiresSatisfied,
                                             onClick: () => handleInstallPlugin(item),
@@ -702,7 +700,7 @@
                                             className: 'min-h-[34px] px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium disabled:opacity-40'
                                         }, `手动升级至 v${upgradeTarget}`),
 
-                                        deploymentMode === 'school' && source !== 'official_market' && (installedVersion || source === 'local' || source === 'imported') && h('button', {
+                                        deploymentMode === 'school' && item.kind !== 'rule' && source !== 'official_market' && (installedVersion || source === 'local' || source === 'imported') && h('button', {
                                             type: 'button',
                                             disabled: busy,
                                             onClick: () => handlePublishToSchool(item),
@@ -714,9 +712,9 @@
                                             disabled: busy,
                                             onClick: () => handleExportPlugin(item),
                                             className: 'min-h-[34px] px-3 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-medium'
-                                        }, '导出 .cmplugin.json'),
+                                        }, item.kind === 'rule' ? '导出 .cmrule.json' : '导出 .cmplugin.json'),
 
-                                        h('button', {
+                                        item.kind !== 'rule' && h('button', {
                                             type: 'button',
                                             disabled: busy,
                                             onClick: () => handlePrefillSubmission(item),
@@ -734,12 +732,12 @@
                     h('div', { className: 'bg-white rounded-xl border border-gray-200 p-6 space-y-4' },
                         h('div', { className: 'flex flex-wrap items-center justify-between gap-2' },
                             h('div', null,
-                                h('h3', { className: 'text-base font-bold text-gray-800' }, '离线插件包导入 (.cmplugin.json)'),
-                                h('p', { className: 'text-xs text-gray-500 mt-0.5' }, '支持微信/教研群分享的离线包，导入前强制经过 Gatekeeper 静态扫描与 50ms vm 沙盒干跑')
+                                h('h3', { className: 'text-base font-bold text-gray-800' }, '离线包导入'),
+                                h('p', { className: 'text-xs text-gray-500 mt-0.5' }, '支持 .cmrule.json 与 .cmplugin.json。已安装的规则包只会在教师手动升级后切换。')
                             ),
                             h('input', {
                                 type: 'file',
-                                accept: '.json,.cmplugin.json',
+                                accept: '.json,.cmrule.json,.cmplugin.json',
                                 onChange: async (e) => {
                                     const file = e.target.files?.[0];
                                     if (!file) return;
@@ -760,7 +758,7 @@
                                 setOfflineText(e.target.value);
                                 setOfflineImportResult(null);
                             },
-                            placeholder: '在此粘贴完整的 .cmplugin.json 离线插件包内容...',
+                            placeholder: '上传或粘贴离线包 JSON',
                             className: 'w-full p-3 border border-gray-300 rounded-xl text-xs font-mono bg-white'
                         }),
                         h('div', { className: 'flex flex-wrap items-center justify-between gap-3' },
@@ -777,7 +775,13 @@
                                 disabled: busy,
                                 onClick: handleImportOffline,
                                 className: 'min-h-[38px] px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium disabled:opacity-50'
-                            }, '校验并导入离线包')
+                            }, '校验并导入离线包'),
+                            deploymentMode === 'school' && h('button', {
+                                type: 'button',
+                                disabled: busy || !offlineText.trim() || testMode,
+                                onClick: () => handleSubmitToMarket(true),
+                                className: 'min-h-[38px] rounded-lg bg-emerald-600 px-4 text-sm text-white disabled:opacity-50'
+                            }, '提交规则包校内审核')
                         ),
                         offlineImportResult && h('div', {
                             className: `p-4 rounded-xl border space-y-2 ${offlineImportResult.valid ? 'border-green-300 bg-green-50' : 'border-red-300 bg-red-50'}`
@@ -790,7 +794,7 @@
                                 ),
                                 h('span', { className: 'px-2 py-0.5 rounded bg-white/80 text-gray-700 font-medium' },
                                     offlineImportResult.signatureValid === true || offlineImportResult.signatureStatus === 'verified'
-                                        ? '签名状态：官方验签通过'
+                                        ? '签名状态：受信任签发方验签通过'
                                         : (offlineImportResult.signatureStatus === 'invalid' ? '签名状态：签名无效' : '签名状态：社区未签名离线包')
                                 )
                             ),
@@ -844,7 +848,7 @@
                             h('button', {
                                 type: 'button',
                                 disabled: busy,
-                                onClick: handleSubmitToMarket,
+                                onClick: () => handleSubmitToMarket(),
                                 className: 'min-h-[38px] px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium disabled:opacity-50'
                             }, '提交市场投稿审核')
                         ),

@@ -29,7 +29,7 @@
             { id: 'custom_register', label: '自定义登记与规则' },
             { id: 'ai_studio', label: 'AI 定制与草稿' },
             { id: 'agent_tokens', label: 'Agent 令牌与审计' },
-            { id: 'market', label: '插件市场与L3运行' },
+            { id: 'market', label: '插件市场' },
             { id: 'personal_migration', label: '个人向导与迁移' }
         ];
 
@@ -90,8 +90,11 @@
             dailyLimit: 20
         });
 
-        return function TerminalsView({ onRefreshClassData, testMode, testSessionId }) {
-            const [subTab, setSubTab] = useState('settings');
+        return function TerminalsView({ onRefreshClassData, testMode, testSessionId, pluginWorkflowOnly = false }) {
+            const [subTab, setSubTab] = useState(pluginWorkflowOnly ? 'market' : 'settings');
+            const visibleTabs = pluginWorkflowOnly
+                ? SUBTABS.filter(({ id }) => ['market', 'custom_register', 'personal_migration'].includes(id))
+                : SUBTABS;
             const [notice, setNotice] = useState(null);
             const [loading, setLoading] = useState(false);
 
@@ -785,7 +788,7 @@
                         )
                     ),
                     h("div", { className: "flex flex-wrap gap-2 mt-4 pt-4 border-t border-gray-100" },
-                        SUBTABS.map(tab =>
+                        visibleTabs.map(tab =>
                             h("button", {
                                 key: tab.id,
                                 type: "button",

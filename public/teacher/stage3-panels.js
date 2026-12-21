@@ -709,6 +709,7 @@
             };
 
             const handleRunScheduledRules = async (dryRun) => {
+                if (!dryRun && !window.confirm('确认在当前班级和时间执行到期规则，并记入积分账本？')) return;
                 setBusy(true);
                 try {
                     const res = await apiRequest('/api/teacher/rules/run-scheduled', {
@@ -719,7 +720,7 @@
                     if (!dryRun) {
                         await loadAll();
                         await refreshParentClassData();
-                        showToast('success', '定时规则已立即执行');
+                        showToast('success', '定时规则执行完成，请查看结果与积分流水');
                     } else {
                         showToast('success', '已完成定时规则演练预览 (dryRun)');
                     }

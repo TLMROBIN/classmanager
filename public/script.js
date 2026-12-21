@@ -1637,24 +1637,30 @@ const INITIAL_TREASURES = [
                 ),
                 activeTab === 'settings' && (
                     settingsModuleStatus === 'ready' && SettingsView
-                        ? h(SettingsView, { 
-                            students, studentProfiles, history, config,
-                            rawStudents: students,
-                            onboardingStep, onboardingLocationKey, onOpenOnboarding: onboarding.open, onOnboardingConfigSaved: onboarding.onConfigSaved,
-                            treasures, storage, logs,
-                            setStudents, setStudentProfiles, setHistory, setConfig,
-                            setTreasures, setStorage, setLogs,
-                            quotes, setQuotes,
-                            persistData,
-                            persistDataPatch,
-                            fetchAttendanceData,
-                            realDataReady,
-                            tasks, setTasks, messages, setMessages, teacherMessages, setTeacherMessages,
-                            redemptionHistory, setRedemptionHistory, dailyRedemptionCounts, setDailyRedemptionCounts, dailyUsageCounts, setDailyUsageCounts, liquidatedTreasures, setLiquidatedTreasures,
-                            battle, setBattle, examArchives, setExamArchives, isDirtyRef,
-                            testMode, enterTestMode, exitTestMode,
-                            simTime, setSimTime, timeSpeed, setTimeSpeed
-                        })
+                        ? h(React.Fragment, null,
+                            h('button', {
+                                type: 'button',
+                                className: 'mb-3 min-h-[44px] rounded-lg bg-white px-4 text-sm font-medium text-gray-800 shadow-sm',
+                                onClick: () => setActiveTab('terminals')
+                            }, '插件与规则'),
+                            h(SettingsView, {
+                                students, studentProfiles, history, config,
+                                rawStudents: students,
+                                onboardingStep, onboardingLocationKey, onOpenOnboarding: onboarding.open, onOnboardingConfigSaved: onboarding.onConfigSaved,
+                                treasures, storage, logs,
+                                setStudents, setStudentProfiles, setHistory, setConfig,
+                                setTreasures, setStorage, setLogs,
+                                quotes, setQuotes,
+                                persistData,
+                                persistDataPatch,
+                                fetchAttendanceData,
+                                realDataReady,
+                                tasks, setTasks, messages, setMessages, teacherMessages, setTeacherMessages,
+                                redemptionHistory, setRedemptionHistory, dailyRedemptionCounts, setDailyRedemptionCounts, dailyUsageCounts, setDailyUsageCounts, liquidatedTreasures, setLiquidatedTreasures,
+                                battle, setBattle, examArchives, setExamArchives, isDirtyRef,
+                                testMode, enterTestMode, exitTestMode,
+                                simTime, setSimTime, timeSpeed, setTimeSpeed
+                            }))
                         : h("div", { className: "bg-white rounded-xl shadow-sm p-8 text-center space-y-3" },
                             h("div", { className: "text-lg font-bold text-gray-800" },
                                 settingsModuleStatus === 'error' ? "维护中心模块加载失败" : "维护中心模块加载中"
@@ -1671,6 +1677,7 @@ const INITIAL_TREASURES = [
                 activeTab === 'terminals' && (
                     terminalsModuleStatus === 'ready' && TerminalsView
                         ? h(TerminalsView, {
+                            pluginWorkflowOnly: true,
                             testMode,
                             testSessionId,
                             onRefreshClassData: () => fetchFromServer({

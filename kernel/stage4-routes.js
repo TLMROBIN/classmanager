@@ -273,6 +273,7 @@ const registerStage4Routes = ({
         const classId = store.ensureClassId();
         const result = listMarketPlugins(store.db, {
             classId,
+            teacherId: req.user.id,
             channel: req.query?.channel || 'all',
             kernelVersion: KERNEL_VERSION,
             signingSecret
@@ -289,6 +290,7 @@ const registerStage4Routes = ({
         const classId = store.ensureClassId();
         const result = installMarketPlugin(store.db, {
             classId,
+            teacherId: req.user.id,
             pluginId: req.body?.pluginId,
             version: req.body?.version ?? null,
             nowMs: getRequestNow(req).getTime(),
@@ -313,6 +315,7 @@ const registerStage4Routes = ({
         const classId = store.ensureClassId();
         const result = upgradeInstalledPlugin(store.db, {
             classId,
+            teacherId: req.user.id,
             pluginId: req.body?.pluginId,
             targetVersion: req.body?.targetVersion ?? req.body?.version ?? null,
             nowMs: getRequestNow(req).getTime(),
@@ -396,6 +399,7 @@ const registerStage4Routes = ({
         const classId = store.ensureClassId();
         const result = exportPluginOfflinePackage(store.db, {
             classId,
+            teacherId: req.user.id,
             pluginId: req.params.pluginId,
             version: typeof req.query?.version === 'string' ? req.query.version : null
         });

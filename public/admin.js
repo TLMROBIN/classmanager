@@ -934,6 +934,16 @@
             idDiv.textContent = `${sub.pluginId} · v${sub.version}`;
             nameTd.appendChild(titleDiv);
             nameTd.appendChild(idDiv);
+            if (sub.package?.apiVersion === 'cm-rule/v1') {
+                const details = document.createElement('details');
+                const summary = document.createElement('summary');
+                summary.textContent = '查看待签发规则';
+                const content = document.createElement('pre');
+                content.className = 'mt-1 whitespace-pre-wrap break-all text-xs';
+                content.textContent = JSON.stringify(sub.package, null, 2);
+                details.append(summary, content);
+                nameTd.appendChild(details);
+            }
             tr.appendChild(nameTd);
 
             const metaTd = document.createElement('td');
