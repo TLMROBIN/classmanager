@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const crypto = require('crypto');
+const { types } = require('node:util');
 const {
     STANDARD_POINT_CATEGORIES,
     STANDARD_POINT_SCENES,
@@ -764,9 +765,13 @@ var __cmBuildStubCtx;
 })();
 `;
 
+const isVmDryRunTimeout = (err) => types.isNativeError(err)
+    && Object.getOwnPropertyDescriptor(err, 'code')?.value === 'ERR_SCRIPT_EXECUTION_TIMEOUT';
+
 const runServerCodeVmDryRun = (pkg, kernelVersion, errors, warnings) => {
     const serverCode = typeof pkg.serverCode === 'string' ? pkg.serverCode : '';
-    if (!serverCode.trim()) return;
+    if (!serverCode.trim()) return false;
+    let timedOut = false;
 
     const sandbox = Object.create(null);
     const exportsObj = Object.create(null);
@@ -797,13 +802,13 @@ const runServerCodeVmDryRun = (pkg, kernelVersion, errors, warnings) => {
         let msg = '沙盒执行失败';
         try { msg = typeof err?.message === 'string' ? err.message : String(err); } catch (_) {}
         errors.push(`serverCode 沙盒加载干跑失败: ${msg}`);
-        return;
+        return isVmDryRunTimeout(err);
     }
 
     const exported = sandbox.module.exports !== exportsObj ? sandbox.module.exports : sandbox.exports;
     if (!exported || (typeof exported !== 'object' && typeof exported !== 'function')) {
         errors.push('serverCode 必须通过 exports 或 module.exports 导出对象');
-        return;
+        return false;
     }
 
     if (typeof exported.getViewData === 'function') {
@@ -823,7 +828,7 @@ const runServerCodeVmDryRun = (pkg, kernelVersion, errors, warnings) => {
             let msg = '初始化干跑上下文失败';
             try { msg = typeof err?.message === 'string' ? err.message : String(err); } catch (_) {}
             errors.push(`serverCode 沙盒干跑初始化失败: ${msg}`);
-            return;
+            return isVmDryRunTimeout(err);
         }
 
         for (const terminalType of ['kiosk', 'teacher']) {
@@ -868,6 +873,7 @@ const runServerCodeVmDryRun = (pkg, kernelVersion, errors, warnings) => {
                 let msg = '执行超时或异常';
                 try { msg = typeof err?.message === 'string' ? err.message : String(err); } catch (_) {}
                 errors.push(`serverCode getViewData(${terminalType}) 沙盒干跑超时或异常: ${msg}`);
+                timedOut ||= isVmDryRunTimeout(err);
                 continue;
             }
 
@@ -901,6 +907,7 @@ const runServerCodeVmDryRun = (pkg, kernelVersion, errors, warnings) => {
     } else {
         warnings.push('serverCode 未导出 getViewData(ctx)，如插件无视图数据需求可忽略');
     }
+    return timedOut;
 };
 
 const validatePluginPackage = (pkg, context = {}) => {
@@ -1046,7 +1053,16 @@ const validatePluginPackage = (pkg, context = {}) => {
 
     // 仅当静态语法与安全扫描通过后再执行 vm 50ms 干跑（避免执行含恶意标识符的代码）
     if (errors.length === 0 && typeof pkg.serverCode === 'string' && pkg.serverCode.trim()) {
-        runServerCodeVmDryRun(pkg, kernelVersion, errors, warnings);
+        const dryRunErrors = [];
+        const dryRunWarnings = [];
+        // The VM watchdog measures elapsed time. Retry once in a fresh sandbox
+        // so a brief host scheduling pause does not reject a valid package.
+        if (runServerCodeVmDryRun(pkg, kernelVersion, dryRunErrors, dryRunWarnings)) {
+            runServerCodeVmDryRun(pkg, kernelVersion, errors, warnings);
+        } else {
+            errors.push(...dryRunErrors);
+            warnings.push(...dryRunWarnings);
+        }
     }
 
     return {

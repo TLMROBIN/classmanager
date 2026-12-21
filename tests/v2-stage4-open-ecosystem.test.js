@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const Database = require('better-sqlite3');
@@ -13,6 +14,7 @@ const { hashPassword } = require('../utils/password');
 const { SCHEMA_VERSION, APP_VERSION } = require('../utils/health');
 const { ensureOfficialPluginCatalog } = require('../kernel/plugins');
 const { ensureDeploymentSettings } = require('../kernel/auth-adapter');
+const { validatePluginPackage } = require('../kernel/stage3-plugin-engine');
 const {
     signOfficialPluginPackage,
     verifyOfficialPluginSignature
@@ -193,6 +195,36 @@ const buildSampleL3Plugin = ({
         '  }',
         '};'
     ].join('\n')
+});
+
+test('L3 package validation retries a timed-out dry run once in a fresh sandbox', (t) => {
+    const contexts = new Set();
+    const runInContext = vm.runInContext;
+    let remainingTimeouts = 1;
+    t.mock.method(vm, 'runInContext', (source, context, options) => {
+        assert.equal(options.timeout, 50);
+        contexts.add(context);
+        if (remainingTimeouts > 0) {
+            remainingTimeouts--;
+            throw Object.assign(new Error('Script execution timed out after 50ms'), {
+                code: 'ERR_SCRIPT_EXECUTION_TIMEOUT'
+            });
+        }
+        return runInContext(source, context, options);
+    });
+
+    const pkg = buildSampleL3Plugin();
+    const recovered = validatePluginPackage(pkg);
+    assert.equal(recovered.valid, true, recovered.errors.join('; '));
+    assert.equal(contexts.size, 2);
+
+    contexts.clear();
+    remainingTimeouts = 3;
+    const persistent = validatePluginPackage(pkg);
+    assert.equal(persistent.valid, false);
+    assert.match(persistent.errors[0], /timed out/);
+    assert.equal(contexts.size, 2);
+    assert.equal(remainingTimeouts, 1);
 });
 
 test('Stage 4 end-to-end: open ecosystem, 3-tier market, L3 isolated runtime, migration & security regressions', async (t) => {
@@ -636,7 +668,7 @@ test('Stage 4 end-to-end: open ecosystem, 3-tier market, L3 isolated runtime, mi
             headers: { Cookie: cookieA },
             body: { pluginId: 'custom.reading-star', targetChannel: 'official_market', note: '请求上架官方市场' }
         });
-        assert.equal(sub1.status, 201);
+        assert.equal(sub1.status, 201, sub1.text);
         assert.equal(sub1.body.submission.status, 'pending');
         const sub1Id = sub1.body.submission.id;
 
@@ -667,7 +699,7 @@ test('Stage 4 end-to-end: open ecosystem, 3-tier market, L3 isolated runtime, mi
                 note: '已补充文案描述'
             }
         });
-        assert.equal(sub2.status, 201);
+        assert.equal(sub2.status, 201, sub2.text);
 
         const appRes = await request(baseUrl, `/api/admin/market/submissions/${sub2.body.submission.id}/review`, {
             method: 'POST',
