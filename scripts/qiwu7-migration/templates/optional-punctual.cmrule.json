@@ -1,0 +1,15 @@
+{
+  "apiVersion": "cm-rule/v1",
+  "name": "可选准点奖励示例",
+  "description": "默认为停用。仅在班主任确认并预演后启用。",
+  "rules": [
+    {
+      "id": "qiwu_punctual_example",
+      "name": "三天准点奖励",
+      "enabled": false,
+      "when": { "event": "std.attendance.recorded@1" },
+      "if": { "streakDays": { "event": "std.attendance.recorded@1", "status": "ok", "gte": 3, "once": true } },
+      "then": [{ "action": "ledger.adjust", "zizai": 1, "balance": 1, "category": "出勤", "scene": "班级", "reason": "连续三天准点" }]
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "apiVersion": "cm-rule/v1",
+  "name": "班务定项登记",
+  "description": "三种岗位分别授权。按现行账本入账，未经授权不显示登记入口。",
+  "registers": [
+    {
+      "key": "qiwu_homework",
+      "label": "作业登记",
+      "recorder": { "teacher": true, "officerRole": "作业登记员" },
+      "options": ["作业表现奖励", "仅登记"],
+      "points": {
+        "作业表现奖励": { "zizai": 1, "balance": 1, "category": "学业", "scene": "班级" }
+      },
+      "period": "daily"
+    },
+    {
+      "key": "qiwu_class_participation",
+      "label": "课堂答题与表现",
+      "recorder": { "teacher": true, "officerRole": "课堂登记员" },
+      "options": ["积极答题", "优秀表现", "仅登记"],
+      "points": {
+        "积极答题": { "zizai": 1, "balance": 1, "category": "学业", "scene": "班级" },
+        "优秀表现": { "zizai": 3, "balance": 3, "category": "学业", "scene": "班级" }
+      },
+      "period": "daily"
+    },
+    {
+      "key": "qiwu_hygiene",
+      "label": "班级卫生专项",
+      "recorder": { "teacher": true, "officerRole": "卫生委员" },
+      "options": ["待改进", "仅登记"],
+      "points": {
+        "待改进": { "penalty": 1, "balance": -1, "category": "卫生", "scene": "班级" }
+      },
+      "period": "daily"
+    }
+  ],
+  "rules": []
+}
