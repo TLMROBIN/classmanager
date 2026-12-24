@@ -234,3 +234,73 @@ input[type=range]:focus-visible {
     outline-offset: 4px;
     border-radius: 9999px;
 }
+
+.cm-gh-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem 0.5rem;
+    font-size: 12px;
+    line-height: 1.4;
+    color: #9ca3af;
+}
+
+.cm-gh-footer--compact {
+    font-size: 11.5px;
+}
+
+.cm-gh-kiosk-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 0.2rem 0.45rem;
+    flex-shrink: 0;
+    padding: 0 1.5rem 0.625rem;
+    font-size: 11px;
+    line-height: 1.35;
+    color: #9ca3af;
+}
+
+@media (min-width: 768px) {
+    .cm-gh-kiosk-footer {
+        padding-right: 23rem;
+    }
+}
+
+.cm-gh-system-info {
+    color: #9ca3af;
+}
+
+.cm-gh-sep {
+    color: #d1d5db;
+    user-select: none;
+}
+
+.cm-github-entry {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    max-width: 100%;
+    color: #6b7280;
+    font-size: 11.5px;
+    line-height: 1.35;
+    user-select: text;
+    overflow-wrap: anywhere;
+}
+
+.cm-gh-kiosk-footer .cm-github-entry {
+    font-size: 11px;
+}
+
+.cm-github-icon {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+}
+
+.cm-gh-kiosk-footer .cm-github-icon {
+    width: 12px;
+    height: 12px;
+}

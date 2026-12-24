@@ -1702,9 +1702,14 @@ const INITIAL_TREASURES = [
                         )
                 )
             ),
-            serverRuntime && serverRuntime.version && h("footer", {
-                className: "max-w-6xl mx-auto px-4 mt-8 text-center text-xs text-gray-400"
-            }, `班级自在管理系统 · 内核 ${serverRuntime.version}${serverRuntime.deploymentLabel ? ` · ${serverRuntime.deploymentLabel}` : ''}`),
+            window.ClassManagerGitHubEntry
+                ? window.ClassManagerGitHubEntry.renderSystemFooter(h, {
+                    runtime: serverRuntime,
+                    className: 'max-w-6xl mx-auto px-4 mt-8'
+                })
+                : (serverRuntime && serverRuntime.version && h("footer", {
+                    className: "max-w-6xl mx-auto px-4 mt-8 text-center text-xs text-gray-400"
+                }, `班级自在管理系统 · 内核 ${serverRuntime.version}${serverRuntime.deploymentLabel ? ` · ${serverRuntime.deploymentLabel}` : ''}`)),
             h(OnboardingGuide, { guide: onboarding, students, systemConfig: getSystemConfig(config), syncStatus, testMode, activeTab }),
             h(Modal, { isOpen: modal.open, title: modal.title, onClose: () => setModal({ ...modal, open: false }), onConfirm: modal.onConfirm, type: modal.type }, modal.content)
         );

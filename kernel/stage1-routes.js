@@ -2625,6 +2625,7 @@ const registerStage1Routes = ({
             schoolName: caps.schoolName,
             ssoEnabled: caps.ssoEnabled,
             ssoLabel: caps.ssoLabel || '校园统一认证',
+            runtime: getServerRuntimeInfo(),
             classes: rows.map((row) => ({
                 id: row.id,
                 title: row.title,

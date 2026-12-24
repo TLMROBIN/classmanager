@@ -3,6 +3,7 @@
 
     const APP_SCRIPTS = [
         '/core/runtime.js',
+        '/core/github-entry.js',
         '/core/import-guards.js',
         '/core/schema.js',
         '/core/sync.js',

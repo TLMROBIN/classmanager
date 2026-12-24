@@ -734,7 +734,12 @@
                                     }, loginBusy ? '登录中...' : '进入我的空间')
                                 )
                             )
-                    )
+                    ),
+                    window.ClassManagerGitHubEntry && window.ClassManagerGitHubEntry.renderSystemFooter(h, {
+                        runtime: classesInfo?.runtime || null,
+                        compact: true,
+                        className: 'pt-4 border-t border-gray-100'
+                    })
                 )
             );
         }
@@ -1279,7 +1284,11 @@
                         }, '保存新 PIN 码')
                     )
                 )
-            )
+            ),
+            window.ClassManagerGitHubEntry && window.ClassManagerGitHubEntry.renderSystemFooter(h, {
+                runtime: me.runtime || classesInfo?.runtime || null,
+                className: 'max-w-5xl mx-auto px-4 mt-8'
+            })
         );
     }
 

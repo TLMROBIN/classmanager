@@ -231,3 +231,47 @@ test('points taxonomy and commissioner effects are explained in outcome language
     assert.match(views, /本次不会发放专员奖励/);
     assert.match(views, /所选学生每人扣/);
 });
+
+test('GitHub co-creation address is plain text across V1 and three ends', () => {
+    const vm = require('node:vm');
+    const { createElement } = require('react');
+    const { renderToStaticMarkup } = require('react-dom/server');
+    const githubEntrySource = read('public/core/github-entry.js');
+    const bootstrap = read('public/index.bootstrap.js');
+    const script = read('public/script.js');
+    const indexHtml = read('public/index.html');
+    const studentHtml = read('public/student.html');
+    const studentApp = read('public/student/app.js');
+    const kioskHtml = read('public/kiosk.html');
+    const kioskApp = read('public/kiosk/app.js');
+    const styles = read('public/styles.css');
+
+    assert.doesNotMatch(githubEntrySource, /\b(?:href|target|rel|onclick)\s*:|window\.open\s*\(/i);
+
+    const sandbox = { window: {} };
+    vm.runInNewContext(githubEntrySource, sandbox);
+    const { renderSystemFooter } = sandbox.window.ClassManagerGitHubEntry;
+    for (const options of [{}, { compact: true }, { kiosk: true }]) {
+        const footerHtml = renderToStaticMarkup(renderSystemFooter(createElement, {
+            runtime: { version: '1.0.0', deploymentLabel: '个人模式' },
+            ...options
+        }));
+        assert.match(footerHtml, /<span class="cm-github-entry"><svg[^>]*>.*<\/svg><span>GitHub: github\.com\/TLMROBIN\/classmanager · 欢迎提交 PR 共创<\/span><\/span>/);
+        assert.doesNotMatch(footerHtml, /<a\b|\s(?:href|target|rel|onclick)=/i);
+    }
+
+    for (const source of [indexHtml, studentHtml, kioskHtml, script, studentApp, kioskApp]) {
+        assert.doesNotMatch(source, /\bhref\s*[:=]\s*['"`][^'"`]*github\.com/i);
+    }
+
+    assert.match(bootstrap, /'\/core\/github-entry\.js'/);
+    assert.match(script, /ClassManagerGitHubEntry\.renderSystemFooter/);
+    assert.match(studentHtml, /<script src="\/core\/github-entry\.js"><\/script>/);
+    assert.match(studentApp, /ClassManagerGitHubEntry\.renderSystemFooter/);
+    assert.match(kioskHtml, /<script src="\/core\/github-entry\.js"><\/script>/);
+    assert.match(kioskApp, /ClassManagerGitHubEntry\.renderSystemFooter/);
+    assert.match(styles, /\.cm-gh-footer\s*\{[^}]*font-size:\s*12px/);
+    assert.match(styles, /\.cm-gh-kiosk-footer\s*\{[^}]*font-size:\s*11px/);
+    assert.match(styles, /\.cm-github-entry\s*\{[^}]*font-size:\s*11\.5px/);
+    assert.doesNotMatch(styles, /\.cm-github-entry[^{}]*\{[^}]*cursor:\s*pointer/);
+});

@@ -769,7 +769,11 @@
                     h('div', { className: 'pt-2 border-t border-gray-100 flex justify-between text-xs text-gray-400' },
                         h('a', { href: typeof window.__cmUrl__ === 'function' ? window.__cmUrl__('/login.html') : '/login.html', className: 'hover:text-blue-600' }, '教师端登录'),
                         h('a', { href: typeof window.__cmUrl__ === 'function' ? window.__cmUrl__('/student') : '/student', className: 'hover:text-blue-600' }, '学生平板端')
-                    )
+                    ),
+                    window.ClassManagerGitHubEntry && window.ClassManagerGitHubEntry.renderSystemFooter(h, {
+                        compact: true,
+                        className: 'pt-1'
+                    })
                 )
             );
         }
@@ -1015,9 +1019,14 @@
             ),
 
             // Main carousel workspace
-            h('main', { className: 'flex-1 min-h-0 p-5 overflow-hidden' },
+            h('main', { className: 'flex-1 min-h-0 p-5 pb-3 overflow-hidden' },
                 renderSlideContent()
             ),
+
+            window.ClassManagerGitHubEntry && window.ClassManagerGitHubEntry.renderSystemFooter(h, {
+                runtime: state.runtime || null,
+                kiosk: true
+            }),
 
             // Bottom-right floating action bar (班务登记)
             h('div', { className: 'fixed bottom-5 right-5 z-30 flex items-center gap-2 bg-white/95 border border-gray-200 rounded-xl shadow-lg p-2' },
