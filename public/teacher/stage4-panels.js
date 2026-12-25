@@ -686,6 +686,10 @@
                                     ),
 
                                     h('div', { className: 'flex flex-wrap items-center gap-2 pt-2 border-t border-gray-100' },
+                                        String(pluginId).startsWith('official.qiwu-') && h('button', {
+                                            type: 'button', className: 'px-3 py-2 rounded-lg bg-blue-50 text-sm text-blue-700',
+                                            onClick: () => deps.openQiwu(pluginId.slice('official.qiwu-'.length))
+                                        }, (item.installedEnabled ? '已启用' : '未启用') + ' · 管理本班插件'),
                                         !isSameInstalled && !(item.kind === 'rule' && installedVersion) && h('button', {
                                             type: 'button',
                                             disabled: busy || isWithdrawn || !compatible || !requiresSatisfied,

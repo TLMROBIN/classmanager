@@ -538,6 +538,8 @@ const INITIAL_TREASURES = [
         if (window.__TerminalsViewComponent__) return window.__TerminalsViewComponent__;
         if (typeof window.createTerminalsView !== 'function') return null;
         window.__TerminalsViewComponent__ = window.createTerminalsView({
+            requireAdminAuth,
+            getAdminAuthHeaders,
             h,
             useState,
             useEffect,
@@ -999,6 +1001,7 @@ const INITIAL_TREASURES = [
                 .then(() => loadScriptOnce('teacher/stage2-panels.js'))
                 .then(() => loadScriptOnce('teacher/stage3-panels.js'))
                 .then(() => loadScriptOnce('teacher/stage4-panels.js'))
+                .then(() => loadScriptOnce('core/qiwu-panel.js'))
                 .then(() => loadScriptOnce('teacher/terminals-module.js'))
                 .then(() => {
                     if (typeof window.createTerminalsView === 'function') {

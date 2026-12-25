@@ -304,3 +304,17 @@ input[type=range]:focus-visible {
     width: 12px;
     height: 12px;
 }
+
+.qiwu-panel { overflow-wrap: anywhere; }
+.qiwu-panel summary { cursor: pointer; }
+.qiwu-panel input[type="number"] { width: 7rem; }
+.qiwu-panel label { min-width: 0; }
+.qiwu-panel img { max-height: 60vh; object-fit: contain; }
+.qiwu-panel button:disabled { opacity: .65; }
+@media print {
+    body:has(.qiwu-reports) *:has(.qiwu-reports),
+    body:has(.qiwu-reports) .qiwu-reports { display: block !important; height: auto !important; overflow: visible !important; }
+    body:has(.qiwu-reports) *:has(.qiwu-reports) > :not(:has(.qiwu-reports), .qiwu-reports),
+    .qiwu-reports > :not(.qiwu-print), .qiwu-print button { display: none !important; }
+    .qiwu-print { break-inside: avoid; break-after: page; }
+}

@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const qiwu = require('./qiwu');
 const { getRequestBasePath, withBasePath, renderHtmlWithBasePath } = require('../utils/base-path');
 const { hashPassword, verifyPassword } = require('../utils/password');
 const { getDeploymentSettings } = require('./auth-adapter');
@@ -42,7 +43,6 @@ const {
 } = require('./ledger-service');
 const {
     buildTreasureSnapshotForStudent,
-    performTreasureRedeem,
     readStudentPetState,
     performPetAction
 } = require('./student-actions');
@@ -2211,6 +2211,7 @@ const registerStage1Routes = ({
             },
             feed: publicFeed,
             board: {
+                qiwu: qiwu.board(targetDb, classId),
                 countdownEvents,
                 scheduleNotes: isPlainObject(config.scheduleNotes) ? config.scheduleNotes : {},
                 teacherMessages: Array.isArray(teacherMessages) ? teacherMessages.slice(0, 5) : [],
@@ -2557,6 +2558,7 @@ const registerStage1Routes = ({
             },
             petEnabled,
             pet,
+            approvalRequired: qiwu.enabled(targetDb, classId).includes('orders'),
             ...treasureData
         });
     });
@@ -2564,7 +2566,7 @@ const registerStage1Routes = ({
     app.post('/api/kiosk/self-service/treasures/redeem', resolveOptionalSandboxForTerminal, kioskDeviceMiddleware, requireKioskActorMiddleware('self_service'), (req, res) => {
         const targetDb = getTargetDb(req);
         const nowMs = getRequestNowMs(req);
-        const result = performTreasureRedeem({
+        const result = qiwu.redeemOrQueue({
             db: targetDb,
             eventBus,
             classId: req.kioskClass.id,
@@ -2854,6 +2856,7 @@ const registerStage1Routes = ({
                 title: req.studentClass.title,
                 gradeLabel: req.studentClass.gradeLabel || '',
                 terminalMode: req.studentClass.terminalMode,
+                qiwu: qiwu.enabled(targetDb, classId),
                 tabletOfficerEnabled: resolveTerminalCapabilities({ terminalMode: req.studentClass.terminalMode }).tabletOfficerEnabled,
                 tabletSessionMode: req.studentClass.tabletSessionMode,
                 publicPenaltyFeed: sys.publicPenaltyFeed !== false,
@@ -3089,7 +3092,7 @@ const registerStage1Routes = ({
     app.post('/api/student/treasures/redeem', resolveOptionalSandboxForTerminal, studentAuthMiddleware, requirePinChangedMiddleware, (req, res) => {
         const targetDb = getTargetDb(req);
         const nowMs = getRequestNowMs(req);
-        const result = performTreasureRedeem({
+        const result = qiwu.redeemOrQueue({
             db: targetDb,
             eventBus,
             classId: req.studentClass.id,

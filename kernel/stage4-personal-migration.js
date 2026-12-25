@@ -509,6 +509,8 @@ const exportClassMigrationBundle = (db, {
 
     const pluginStorage = [];
     for (const row of storageRows) {
+        // Reports contain frozen scores and teacher remarks even after withdrawal.
+        if (!includeExams && row.plugin_id === 'official.qiwu-reports') continue;
         if (!includeExams && row.plugin_id === 'core' && row.storage_key === 'examArchivesMeta') {
             continue;
         }
@@ -1123,10 +1125,33 @@ const importClassMigrationBundle = (db, {
             if (!bundle.examArchives && item.pluginId === 'core' && item.storageKey === 'examArchivesMeta') {
                 continue;
             }
+            let storageKey = String(item.storageKey);
+            let value = item.value;
+            if (String(item.pluginId).startsWith('official.qiwu-')) {
+                if (!isPlainObject(value) || item.rawString) continue;
+                const key = item.pluginId.slice('official.qiwu-'.length);
+                value = { ...value };
+                if (key === 'timer' || key === 'inbox') {
+                    storageKey = oldEnrollmentIdToNew.get(storageKey);
+                    if (!storageKey) continue;
+                    if (key === 'inbox') value.read = (value.read || []).map(id => oldLedgerIdToNew.get(id)).filter(Boolean);
+                } else if (key === 'week') {
+                    value.roles = Object.fromEntries(Object.entries(value.roles || {}).filter(([id]) => oldRoleIdToNew.has(id))
+                        .map(([id, points]) => [oldRoleIdToNew.get(id), points]));
+                    value.history = (value.history || []).map(week => ({ ...week,
+                        rows: week.rows.map(r => ({ ...r, id: oldEnrollmentIdToNew.get(r.id) || null })) }));
+                } else if (key === 'reports') {
+                    if (!bundle.examArchives) continue;
+                    value.list = (value.list || []).map(r => ({ ...r, id: oldEnrollmentIdToNew.get(r.id) || null }));
+                } else if (key === 'requests' || key === 'orders') {
+                    value.list = (value.list || []).map(r => ({ ...r, owner: oldEnrollmentIdToNew.get(r.owner) || null,
+                        archived: true, status: r.status === '待审' ? '已归档' : r.status }));
+                }
+            }
             const rawStr = item.rawString === true && typeof item.value === 'string'
                 ? item.value
-                : JSON.stringify(item.value ?? null);
-            upsertStorageRawStmt.run(effectiveClassId, String(item.pluginId), String(item.storageKey), rawStr);
+                : JSON.stringify(value ?? null);
+            upsertStorageRawStmt.run(effectiveClassId, String(item.pluginId), storageKey, rawStr);
             importedStorageCount += 1;
         }
 

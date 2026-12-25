@@ -211,6 +211,7 @@ test('Stage 3 end-to-end: customization ladder, custom registers, rules engine, 
             { id: 's3', name: '王同学', group: '二组', dorm: '102', zizai: 6, penalty: 0, balance: 6 }
         ],
         history: [],
+        treasures: [{ id: 'qi-card', name: '体验卡', stock: 5, price: 2 }],
         config: {
             systemConfig: {
                 organization: { groups: ['一组', '二组'], dorms: ['101', '102'] },
@@ -1707,5 +1708,101 @@ test('Stage 3 end-to-end: customization ladder, custom registers, rules engine, 
             headers: { Cookie: teacherCookie }
         })).body.students[0].zizai;
         assert.equal(wangAfterApprove, wangBeforeApprove + 3);
+    });
+
+    await t.test('qiwu7 opt-in, authorization, privacy, approvals and reversibility', async () => {
+        const a = pinMap['张同学'].cookie;
+        const b = pinMap['李同学'].cookie;
+        async function call(cookie, path, body, status = 200, headers = {}, method = body ? 'POST' : 'GET') {
+            const r = await request(baseUrl, '/api/' + path, { method, headers: { Cookie: cookie, ...headers }, body });
+            assert.equal(r.status, status, path + ': ' + JSON.stringify(r.body).slice(0, 200));
+            return r.body;
+        }
+        const teacher = (key, ...args) => call(teacherCookie, 'teacher/qiwu/' + key, ...args);
+        const student = (key, ...args) => call(a, 'student/qiwu/' + key, ...args);
+        const toggle = (id, enabled) => call(teacherCookie, 'teacher/plugins/' + id + '/toggle', { enabled }, 200, {}, 'PUT');
+        const options = (await call(teacherCookie, 'teacher/plugins')).plugins.filter(p => p.pluginId.startsWith('official.qiwu-'));
+        assert.equal(options.length, 7);
+        await student('timer', undefined, 403);
+        for (const p of options) {
+            assert.equal(p.enabled, false);
+            await toggle(p.pluginId, true);
+        }
+        assert.equal((await call(a,'student/me')).class.qiwu.length, 7);
+        await call(collabCookie, 'teacher/qiwu/requests', undefined, 403, { 'X-Class-Id': classId });
+        const market = await call(teacherCookie, 'teacher/market?channel=official_market');
+        assert.equal(market.plugins.filter(p => p.pluginId.startsWith('official.qiwu-')).length, 7);
+        const sb = await call(teacherCookie, 'test-sessions', {});
+        const sandbox = { 'X-Test-Session': sb.sessionId };
+        await call(teacherCookie, 'teacher/plugins/official.qiwu-rules/toggle', { enabled:true }, 200, sandbox, 'PUT');
+        await teacher('rules', { action: 'publish', title: '沙盒', content: '不进入正式班', revision: 0 }, 200, sandbox);
+        assert.equal((await teacher('rules')).versions.length, 0);
+        await call(teacherCookie, 'test-sessions/' + sb.sessionId, undefined, 200, {}, 'DELETE');
+        const before = (await call(a, 'student/me')).student.balance;
+        const mine = await student('requests', { action: 'submit', kind: '学生自荐', content: '参加志愿活动', owner: liEnrId });
+        const id = mine.list[0].id;
+        assert.equal(mine.list[0].owner, zhangEnrId);
+        await student('requests', { action: 'approve', id }, 403);
+        await call(b, 'student/qiwu/requests', { action: 'withdraw', id }, 404);
+        await teacher('requests', { action: 'approve', id, points: 2 });
+        await teacher('requests', { action: 'approve', id, points: 2 }, 409);
+        assert.equal((await call(a,'student/me')).student.balance, before + 2);
+        const post = await student('requests', { action: 'submit', kind: '匿名表扬', content: '乐于助人' });
+        await teacher('requests', { action: 'approve', id: post.list[0].id });
+        const peer = await call(b, 'student/qiwu/requests');
+        assert.equal(peer.list.length, 0);
+        assert.deepEqual(Object.keys(peer.wall[0]).sort(), ['text','time']);
+        const timer = await student('timer', { action: 'start', revision: 0, pomodoro: true });
+        assert.equal(timer.limit, 1500000);
+        await student('timer', { action: 'start', revision: 0 }, 409);
+        for (const [i,action] of ['pause','resume','finish'].entries()) await student('timer', { action, revision: i+1 });
+        const week = await teacher('week', { action: 'configure', revision: 0, base: 80 });
+        await teacher('week', { action: 'close', revision: 1, check: week.check, note: '继续努力' });
+        await teacher('week', { action: 'close', revision: 2, check: week.check, note: '重复' }, 409);
+        assert.equal((await student('week')).history[0].row.id, zhangEnrId);
+        const rule = { action: 'publish', title: '值日', content: '按时到岗', revision: 0 };
+        await teacher('rules', { ...rule, image: 'https://example.com/a' }, 400);
+        await teacher('rules', rule);
+        await teacher('rules', { ...rule, revision: 1, title: '更新' });
+        assert.equal((await student('rules')).versions.length, 1);
+        const report = await teacher('reports', { action: 'publish', id: zhangEnrId, revision: 0, note: '表现很好' });
+        assert.equal((await student('reports')).list.length, 1);
+        const noExams = (await call(teacherCookie, 'teacher/class/export-bundle?includeExams=0')).bundle;
+        assert.ok(!noExams.pluginStorage.some(r => r.pluginId === 'official.qiwu-reports'));
+        assert.ok(!JSON.stringify(noExams).includes('表现很好'));
+        const full = (await call(teacherCookie, 'teacher/class/export-bundle?includeExams=1')).bundle;
+        // Earlier compatibility tests deliberately seeded an incompatible future plugin.
+        full.plugins = full.plugins.filter(p => p.pluginId !== 'custom.future-plugin');
+        const copy = await call(collabCookie, 'teacher/class/import-bundle', { mode: 'create_new', bundle: full });
+        const copied = await call(collabCookie, 'teacher/qiwu/reports', undefined, 200, { 'X-Class-Id': copy.classId });
+        assert.notEqual(copied.list[0].id, zhangEnrId);
+        assert.equal(copied.list[0].id, copied.roster.find(r => r.name === '张同学').id);
+        const kioskHeaders = { 'X-Kiosk-Token': kioskToken };
+        const { board } = await call(kioskCookie, 'kiosk/state', undefined, 200, kioskHeaders);
+        assert.deepEqual(board.qiwu.rule, { title: '更新', body: '按时到岗' });
+        assert.deepEqual(board.qiwu.wall, peer.wall);
+        assert.doesNotMatch(JSON.stringify(board.qiwu), /志愿活动|表现很好|张同学/);
+        await call(a, 'student/qiwu/reports', undefined, 403, kioskHeaders);
+        assert.equal((await call(b, 'student/qiwu/reports')).list.length, 0);
+        await teacher('reports', { action: 'withdraw', revision: 1, reportId: report.list[0].reportId });
+        assert.equal((await student('reports')).list.length, 0);
+        const entries = (await student('inbox')).entries;
+        assert.ok(entries.length);
+        assert.ok((await student('inbox', { action: 'read', ids: entries.map(e => e.id) })).entries.every(e => e.read));
+        const redemption = { itemId: 'qi-card' };
+        const path = 'student/treasures/redeem';
+        assert.ok((await call(a, path, redemption)).pending);
+        await call(a, path, redemption, 409);
+        const order = (await student('orders')).list[0];
+        assert.equal((await call(a, 'student/me')).student.balance, before + 2);
+        await teacher('orders', { action: 'approve', id: order.id });
+        assert.equal((await call(a, 'student/me')).student.balance, before);
+        const refund = { action: 'refund', id: order.id };
+        await teacher('orders', refund, 403);
+        await teacher('orders', refund, 200, { 'X-Maintenance-Token': maintToken });
+        await teacher('orders', refund, 409, { 'X-Maintenance-Token': maintToken });
+        assert.equal((await call(a, 'student/me')).student.balance, before + 2);
+        for (const p of options) await toggle(p.pluginId, false);
+        await student('requests', undefined, 403);
     });
 });

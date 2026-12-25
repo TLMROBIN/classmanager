@@ -523,7 +523,7 @@
                 if (!res.ok) {
                     setInteractFeedback({ ok: false, text: res.data?.error || '兑换失败' });
                 } else {
-                    setInteractFeedback({ ok: true, text: `已兑换「${res.data.itemName}」` });
+                    setInteractFeedback({ ok: true, text: res.data.orderStatus ? `兑换申请 · ${res.data.orderStatus}` : `已兑换「${res.data.itemName}」` });
                     await Promise.all([loadStudentMe(), loadTabData('interact')]);
                 }
             } finally {
@@ -752,6 +752,7 @@
             { id: 'exams', label: '成绩' },
             { id: 'growth', label: '成长档案' },
             { id: 'interact', label: '互动' },
+            ...(cls.qiwu?.length ? [{ id: 'qiwu', label: '班务插件' }] : []),
             ...(me.roles?.length > 0 && cls.tabletOfficerEnabled !== false ? [{ id: 'officer', label: '班委工作台' }] : []),
             { id: 'account', label: '我的' }
         ];
@@ -773,7 +774,7 @@
                             `公用平板 ${Math.floor(sharedSecLeft / 60)}:${String(sharedSecLeft % 60).padStart(2, '0')} 后自动退出`
                         )
                     ),
-                    h('div', { className: 'flex items-center gap-1.5 overflow-x-auto' },
+                    h('div', { className: 'flex items-center gap-1.5 overflow-x-auto' + (cls.qiwu?.length ? ' qiwu-nav' : '') },
                         tabs.map((t) => {
                             const tabLocked = mustRotatePin && t.id !== 'account';
                             return h('button', {
@@ -994,6 +995,9 @@
                 ),
 
                 // 4. Interact (Treasure + Public Wall + Whispers + Pet)
+                visibleTab === 'qiwu' && cls.qiwu?.length > 0 && h(window.QiwuPanel, {
+                    key: student.enrollmentId, studentKeys: cls.qiwu, apiJson
+                }),
                 visibleTab === 'interact' && h('div', { className: 'space-y-4' },
                     interactFeedback && h('div', {
                         className: `p-3 rounded-lg border text-sm font-medium ${interactFeedback.ok ? 'bg-green-50 border-green-200 text-green-800' : 'bg-red-50 border-red-200 text-red-700'}`
@@ -1014,7 +1018,7 @@
                                             disabled: interactBusy || item.stock <= 0,
                                             onClick: () => handleRedeem(item.id),
                                             className: 'min-h-[44px] px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white text-sm font-medium'
-                                        }, '兑换')
+                                        }, cls.qiwu?.includes('orders') ? '申请兑换' : '兑换')
                                     ))
                                 )
                         ),

@@ -1,6 +1,31 @@
 const { STD_EVENTS } = require('./event-bus');
 
+const QIWU_PLUGINS = [
+    ['week', '班级量化与周档', ['roster:read', 'ledger:read']],
+    ['requests', '班级申请与表扬', ['roster:read', 'student:action', 'ledger:write']],
+    ['timer', '学习计时', ['roster:read', 'student:action']],
+    ['rules', '图文班规', []],
+    ['orders', '藏宝阁兑换审批', ['roster:read', 'student:action', 'ledger:read', 'ledger:write']],
+    ['reports', '成长报告发布', ['roster:read', 'ledger:read', 'exam:read']],
+    ['inbox', '积分通知', ['ledger:read', 'student:action']]
+].map(([key, name, permissions]) => ({
+    description: 'qiwu7 · ' + ({
+        week: '按周核算岗位和量化分，归档个人及小组成绩',
+        requests: '审核考勤说明、自荐奖励和匿名表扬',
+        timer: '个人番茄钟、自由计时和七日汇总',
+        rules: '发布带图班规，保留历史版本',
+        orders: '新端申请兑换，教师审批后扣分，可退还未使用商品',
+        reports: '向学生本人发送成长摘要、成绩与寄语',
+        inbox: '本人积分变动与已读管理'
+    })[key],
+    pluginId: 'official.qiwu-' + key, name, permissions: [...permissions, 'storage:readwrite'],
+    version: '1.0.0', category: 'qiwu7', kernelCompat: 'cm-plugin/v1',
+    requires: [], emits: permissions.includes('ledger:write') ? [STD_EVENTS.POINTS_CHANGED] : [],
+    subscribes: [], defaultEnabled: () => false
+}));
+
 const OFFICIAL_PLUGINS = Object.freeze([
+    ...QIWU_PLUGINS,
     {
         pluginId: 'official.attendance',
         name: '双模考勤',
@@ -194,11 +219,16 @@ const ensureOfficialPluginCatalog = (db) => {
     `);
 
     const transaction = db.transaction(() => {
+        const seedOptional = db.prepare(`
+            INSERT OR IGNORE INTO class_plugins (class_id, plugin_id, version, enabled, config_json)
+            SELECT id, ?, ?, 0, '{}' FROM classes
+        `);
         for (const plugin of OFFICIAL_PLUGINS) {
             const manifest = {
                 apiVersion: 'cm-plugin/v1',
                 pluginId: plugin.pluginId,
                 name: plugin.name,
+                ...(plugin.description ? { description: plugin.description } : {}),
                 version: plugin.version,
                 category: plugin.category,
                 kernelCompat: plugin.kernelCompat,
@@ -213,6 +243,7 @@ const ensureOfficialPluginCatalog = (db) => {
                 plugin.kernelCompat,
                 JSON.stringify(manifest)
             );
+            if (QIWU_PLUGINS.includes(plugin)) seedOptional.run(plugin.pluginId, plugin.version);
         }
     });
 
@@ -250,6 +281,7 @@ const syncClassPluginStatesFromConfig = (db, classId, config = {}) => {
 
 module.exports = {
     OFFICIAL_PLUGINS,
+    QIWU_PLUGINS,
     V1_KEY_TO_PLUGIN_STORAGE,
     ensureOfficialPluginCatalog,
     ensureClassDefaultPlugins,

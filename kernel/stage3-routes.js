@@ -179,6 +179,42 @@ const registerStage3Routes = ({
         resolveTestSessionMiddleware
     ];
 
+    const qiwu = require('./qiwu');
+    const handleQiwu = student => (req, res) => {
+        if (!student && !requireClassPermission(req, res, 'owner')) return;
+        if (student && !req.student?.enrollmentId) return res.status(403).json({ error: '仅在籍学生可访问' });
+        const store = student ? null : getRequestDataStore(req);
+        const ctx = student
+            ? { db: getTargetDb(req), classId: req.studentClass.id, me: req.student.enrollmentId, now: getRequestNowMs(req) }
+            : { db: store.db, classId: store.ensureClassId(), teacher: String(req.user.id),
+                now: getRequestNow(req).getTime(), maintenance: hasMaintenanceAccess(req) };
+        const key = req.params.key;
+        const save = req.method === 'POST';
+        res.setHeader('Cache-Control', 'no-store');
+        try {
+            const run = ctx.db.transaction(() => {
+                if (!qiwu.enabled(ctx.db, ctx.classId).includes(key)) return null;
+                if (save) qiwu.mutate(ctx, key, req.body || {});
+                return qiwu.snapshot(ctx, key);
+            });
+            const view = save ? run.immediate() : run();
+            if (!view) return res.status(403).json({ error: '本班未启用此插件' });
+            // Do not publish a point change until both the review and the ledger commit.
+            if (ctx.pendingEvent) eventBus?.emit({ ...ctx.pendingEvent, classId: ctx.classId,
+                timestamp: ctx.now, testSessionId: req.testSession?.id || null });
+            if (save) sseHub?.broadcastStateUpdate?.(ctx.classId, 'plugin', { pluginId: 'official.qiwu-' + key }, req.testSession?.id || null);
+            return res.json({ success: true, ...view });
+        } catch (e) {
+            if (!e.qiwuStatus) throw e;
+            return res.status(e.qiwuStatus).json({ error: e.message });
+        }
+    };
+    for (const method of ['get', 'post']) {
+        app[method]('/api/teacher/qiwu/:key', deviceFirewallForStudentPrivacy, ...teacherAuthChain, handleQiwu(false));
+        if (studentAuthMiddleware) app[method]('/api/student/qiwu/:key', resolveOptionalSandboxForTerminal,
+            deviceFirewallForStudentPrivacy, studentAuthMiddleware, requirePinChangedMiddleware, handleQiwu(true));
+    }
+
     // ==================== 1. 自定义登记 (official.custom-register) ====================
 
     app.get('/api/teacher/custom-registers', ...teacherAuthChain, (req, res) => {

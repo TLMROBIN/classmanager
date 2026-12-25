@@ -2,3 +2,12 @@
     min-height: 44px;
     min-width: 44px;
 }
+
+/* Keep the tab strip scrollable within the viewport, including the optional class tools. */
+#root > div.min-h-screen { width: 100%; min-width: 0; }
+#root header .overflow-x-auto { max-width: 100%; min-width: 0; }
+#root header .overflow-x-auto > button { flex-shrink: 0; white-space: nowrap; }
+@media (max-width: 640px) {
+    #root header .qiwu-nav { flex-wrap: wrap; gap: .125rem; }
+    #root header .qiwu-nav > button { padding: .375rem .625rem; margin-left: 0; }
+}

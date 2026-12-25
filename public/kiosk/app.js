@@ -687,7 +687,7 @@
                 if (!res.ok) {
                     setSelfFeedback({ ok: false, text: res.data?.error || '兑换失败' });
                 } else {
-                    setSelfFeedback({ ok: true, text: `兑换成功：${res.data.itemName}（剩余 ${res.data.balance} 分）` });
+                    setSelfFeedback({ ok: true, text: res.data.orderStatus ? `兑换申请 · ${res.data.orderStatus}` : `兑换成功：${res.data.itemName}（剩余 ${res.data.balance} 分）` });
                     await Promise.all([loadSelfServiceData(actorTokenRef.current), fetchKioskState()]);
                 }
             } finally {
@@ -942,6 +942,11 @@
             return h('div', { className: 'h-full grid grid-cols-1 md:grid-cols-2 gap-5 min-h-0' },
                 h('div', { className: 'kiosk-slide-card p-6 flex flex-col gap-3 min-h-0' },
                     h('h2', { className: 'text-2xl font-bold text-gray-800' }, '班主任通知'),
+                    state.board?.qiwu?.rule && h('div', { className: 'p-3 rounded-lg bg-blue-50 text-lg break-words' },
+                        h('strong', null, state.board.qiwu.rule.title), h('p', null, state.board.qiwu.rule.body)),
+                    (state.board?.qiwu?.wall || []).slice(0, 2).map((p, i) => h('p', {
+                        key: i, className: 'p-3 rounded-lg bg-green-50 text-lg break-words'
+                    }, '匿名表扬 · ' + p.text.slice(0, 90))),
                     (state.board?.teacherMessages || []).length === 0
                         ? h('div', { className: 'flex-1 flex items-center justify-center text-gray-400 text-base' }, '暂无通知')
                         : h('div', { className: 'space-y-3 overflow-hidden' },
@@ -1460,7 +1465,7 @@
                                             disabled: selfBusy || item.stock <= 0,
                                             onClick: () => handleSelfRedeem(item.id),
                                             className: 'min-h-[44px] px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white text-sm font-medium'
-                                        }, '兑换')
+                                        }, selfData.approvalRequired ? '申请兑换' : '兑换')
                                     ))
                                 )
                             ),

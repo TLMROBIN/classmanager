@@ -6,6 +6,8 @@
             useEffect,
             useCallback,
             Icon,
+            requireAdminAuth,
+            getAdminAuthHeaders,
             getTestRequestHeaders,
             handleTestSessionApiError,
             parseApiResponse
@@ -30,6 +32,7 @@
             { id: 'ai_studio', label: 'AI 定制与草稿' },
             { id: 'agent_tokens', label: 'Agent 令牌与审计' },
             { id: 'market', label: '插件市场' },
+            { id: 'qiwu', label: '班务插件 · qiwu7' },
             { id: 'personal_migration', label: '个人向导与迁移' }
         ];
 
@@ -92,8 +95,9 @@
 
         return function TerminalsView({ onRefreshClassData, testMode, testSessionId, pluginWorkflowOnly = false }) {
             const [subTab, setSubTab] = useState(pluginWorkflowOnly ? 'market' : 'settings');
+            const [qiwuKey, setQiwuKey] = useState('week');
             const visibleTabs = pluginWorkflowOnly
-                ? SUBTABS.filter(({ id }) => ['market', 'custom_register', 'personal_migration'].includes(id))
+                ? SUBTABS.filter(({ id }) => ['market', 'qiwu', 'custom_register', 'personal_migration'].includes(id))
                 : SUBTABS;
             const [notice, setNotice] = useState(null);
             const [loading, setLoading] = useState(false);
@@ -746,6 +750,7 @@
             const Stage4Panels = React.useMemo(() => {
                 if (typeof window.createStage4TeacherPanels !== 'function') return null;
                 return window.createStage4TeacherPanels({
+                    openQiwu: key => { setQiwuKey(key); setSubTab('qiwu'); },
                     h,
                     useState,
                     useEffect,
@@ -1768,6 +1773,9 @@
 
                 Stage3Panels && h(Stage3Panels, { subTab, testMode, testSessionId }),
 
+                subTab === 'qiwu' && h(window.QiwuPanel, {
+                    key: testSessionId || 'formal', initialKey: qiwuKey, apiRequest, getAdminAuthHeaders, requireAdminAuth, refreshParentClassData
+                }),
                 Stage4Panels && h(Stage4Panels, { subTab, testMode, testSessionId })
             );
         };
