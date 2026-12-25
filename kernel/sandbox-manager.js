@@ -142,6 +142,7 @@ const createTestSandboxManager = ({ mainDb, mainDbPath }) => {
             copyTableRows(mainDb, sandboxDb, 'deployment_settings', 'SELECT * FROM deployment_settings');
             copyTableRows(mainDb, sandboxDb, 'plugin_packages', 'SELECT * FROM plugin_packages');
 
+            copyTableRows(mainDb, sandboxDb, 'plugin_projects', 'SELECT * FROM plugin_projects');
             const teacherIds = new Set([normalizedUserId]);
             if (classIds.length > 0) {
                 const placeholders = classIds.map(() => '?').join(', ');
@@ -220,6 +221,7 @@ const createTestSandboxManager = ({ mainDb, mainDbPath }) => {
                 );
                 copyTableRows(mainDb, sandboxDb, 'point_ledger', `SELECT * FROM point_ledger WHERE class_id IN (${classPlaceholders})`, classIds);
                 copyTableRows(mainDb, sandboxDb, 'class_plugins', `SELECT * FROM class_plugins WHERE class_id IN (${classPlaceholders})`, classIds);
+                copyTableRows(mainDb, sandboxDb, 'plugin_update_state', `SELECT * FROM plugin_update_state WHERE class_id IN (${classPlaceholders})`, classIds);
                 copyTableRows(mainDb, sandboxDb, 'plugin_storage', `SELECT * FROM plugin_storage WHERE class_id IN (${classPlaceholders})`, classIds);
                 if (memberClassIds.length > 0) {
                     const memberPlaceholders = memberClassIds.map(() => '?').join(', ');

@@ -189,9 +189,20 @@ test('independent school and personal instances exchange reviewed L2 rules and p
     const v1 = await reviewAndExport(pkg('1.0.0', 1));
     const localInstall = await a.call(MARKET + '/install', { body: { pluginId: PLUGIN_ID, version: '1.0.0' } });
     assert.equal(localInstall.version, '1.0.0');
+    const update = (action, opts={}) => a.call(MARKET+'/updates',{ body:{action,pluginId:PLUGIN_ID, ...opts} });
+    await update('policy',{policy:'private'});
+    const {draft} = await update('fork');
+    const copy = await a.call(MARKET+'/submissions',{body:{pkg:draft,privateCopy:true,targetChannel:'school_market'},status:201});
+    await request(school, MARKET.replace('teacher','admin')+'/submissions/'+copy.submission.id+'/review',{
+        headers:{ Cookie:reviewer.cookie },body:{decision:'approve'}
+    });
     const confirmedA = await a.call('/api/test-sessions', { body: {} });
     const confirmedHeaders = { 'X-Test-Session': confirmedA.sessionId, 'X-Test-Now': simulationTime(2) };
     assert.equal((await runRules(a.call, 2, confirmedHeaders)).results[0].executedCount, 1);
+    const inSandbox = body => a.call(MARKET+'/updates',{headers:confirmedHeaders,body});
+    await inSandbox({action:'toggle',pluginId:PLUGIN_ID,version:v1.version});
+    await inSandbox({action:'install',pluginId:draft.pluginId,target:draft.version});
+    assert.equal((await runRules(a.call, 2, confirmedHeaders)).results[0].alreadyRanToday, true);
     const schoolSandboxData = await a.call('/api/data', { headers: confirmedHeaders });
     assert.equal(schoolSandboxData.students[0].zizai, 1);
     assert.equal(schoolSandboxData.history.filter((entry) => entry.reason === '早读完成').length, 1);

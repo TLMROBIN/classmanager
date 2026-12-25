@@ -847,6 +847,18 @@ const INITIAL_TREASURES = [
             modal,
             setModal
         } = useClassManagerStore();
+        const [pluginUpdateCount,setPluginUpdateCount] = useState(0);
+        useEffect(() => {
+            if (activeTab !== 'settings') return;
+            let live = true;
+            const check = () => fetch('/api/teacher/market/updates?count=1', {
+                cache:'no-store', headers:getTestRequestHeaders()
+            }).then(res=>res.ok ? res.json() : null)
+                .then(data=>{ if (live) setPluginUpdateCount(data?.count || 0); }).catch(()=>{});
+            check();
+            const interval = setInterval(check,120000);
+            return () => { live=false; clearInterval(interval); };
+        },[activeTab,testSessionId]);
         const NavView = getNavView();
         const DashboardView = getDashboardView();
         const OperationView = getOperationView();
@@ -1000,6 +1012,7 @@ const INITIAL_TREASURES = [
             loadScriptOnce('core/plugin-ui-runtime.js')
                 .then(() => loadScriptOnce('teacher/stage2-panels.js'))
                 .then(() => loadScriptOnce('teacher/stage3-panels.js'))
+                .then(() => loadScriptOnce('teacher/plugin-updates.js'))
                 .then(() => loadScriptOnce('teacher/stage4-panels.js'))
                 .then(() => loadScriptOnce('core/qiwu-panel.js'))
                 .then(() => loadScriptOnce('teacher/terminals-module.js'))
@@ -1645,7 +1658,8 @@ const INITIAL_TREASURES = [
                                 type: 'button',
                                 className: 'mb-3 min-h-[44px] rounded-lg bg-white px-4 text-sm font-medium text-gray-800 shadow-sm',
                                 onClick: () => setActiveTab('terminals')
-                            }, '插件与规则'),
+                            }, h('span',null,'插件与规则'), pluginUpdateCount > 0 &&
+                                h('span',{className:'ml-2 text-blue-700'},pluginUpdateCount + ' 项更新')),
                             h(SettingsView, {
                                 students, studentProfiles, history, config,
                                 rawStudents: students,

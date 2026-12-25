@@ -268,6 +268,10 @@ const registerStage4Routes = ({
 
     // ==================== 1. 三层插件市场（教师端） ====================
 
+    require('./plugin-updates').register({
+        app, db, teacherAuthChain, requireClassPermission, getRequestDataStore, getRequestNow, sseHub
+    });
+
     app.get('/api/teacher/market', ...teacherAuthChain, (req, res) => {
         const store = getRequestDataStore(req);
         const classId = store.ensureClassId();
@@ -447,6 +451,7 @@ const registerStage4Routes = ({
             targetChannel: req.body?.targetChannel || 'official_market',
             pkg,
             submitterUser: req.user,
+            privateCopy: req.body?.privateCopy === true,
             note: req.body?.note || '',
             nowMs: getRequestNow(req).getTime(),
             kernelVersion: KERNEL_VERSION

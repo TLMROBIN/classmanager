@@ -32,6 +32,7 @@
             { id: 'ai_studio', label: 'AI 定制与草稿' },
             { id: 'agent_tokens', label: 'Agent 令牌与审计' },
             { id: 'market', label: '插件市场' },
+            { id: 'updates', label: '更新中心' },
             { id: 'qiwu', label: '班务插件 · qiwu7' },
             { id: 'personal_migration', label: '个人向导与迁移' }
         ];
@@ -97,7 +98,7 @@
             const [subTab, setSubTab] = useState(pluginWorkflowOnly ? 'market' : 'settings');
             const [qiwuKey, setQiwuKey] = useState('week');
             const visibleTabs = pluginWorkflowOnly
-                ? SUBTABS.filter(({ id }) => ['market', 'qiwu', 'custom_register', 'personal_migration'].includes(id))
+                ? SUBTABS.filter(({ id }) => ['market', 'updates', 'qiwu', 'custom_register', 'personal_migration'].includes(id))
                 : SUBTABS;
             const [notice, setNotice] = useState(null);
             const [loading, setLoading] = useState(false);
@@ -164,6 +165,17 @@
                 }
                 return data || {};
             }, []);
+
+            const [updateCount,setUpdateCount] = useState(0);
+            useEffect(() => {
+                if (subTab === 'updates') return;
+                let live = true;
+                const check = () => apiRequest('/api/teacher/market/updates?count=1')
+                    .then(r => { if (live) setUpdateCount(r.count); }).catch(() => {});
+                check();
+                const interval = setInterval(check, 120000);
+                return () => { live = false; clearInterval(interval); };
+            }, [apiRequest,testSessionId,subTab]);
 
             const refreshParentClassData = useCallback(async () => {
                 if (typeof onRefreshClassData === 'function') {
@@ -750,6 +762,7 @@
             const Stage4Panels = React.useMemo(() => {
                 if (typeof window.createStage4TeacherPanels !== 'function') return null;
                 return window.createStage4TeacherPanels({
+                    openUpdates: () => setSubTab('updates'),
                     openQiwu: key => { setQiwuKey(key); setSubTab('qiwu'); },
                     h,
                     useState,
@@ -803,7 +816,7 @@
                                         ? 'bg-blue-600 text-white'
                                         : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
                                 }`
-                            }, tab.label)
+                            }, tab.label, tab.id === 'updates' && updateCount > 0 ? ' · ' + updateCount : '')
                         ),
                         h("button", {
                             type: "button",
@@ -1773,6 +1786,9 @@
 
                 Stage3Panels && h(Stage3Panels, { subTab, testMode, testSessionId }),
 
+                subTab === 'updates' && h(window.PluginUpdates, {
+                    key: testSessionId || 'formal', apiRequest, showToast, refreshParentClassData, onCount:setUpdateCount
+                }),
                 subTab === 'qiwu' && h(window.QiwuPanel, {
                     key: testSessionId || 'formal', initialKey: qiwuKey, apiRequest, getAdminAuthHeaders, requireAdminAuth, refreshParentClassData
                 }),

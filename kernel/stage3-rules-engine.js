@@ -1391,9 +1391,10 @@ const runScheduledRules = ({
     const currentMinutes = nowDate.getHours() * 60 + nowDate.getMinutes();
 
     const reviewedRules = db.prepare(`
-        SELECT cp.plugin_id, pp.manifest_json
+        SELECT COALESCE(project.root_id, cp.plugin_id) AS plugin_id, pp.manifest_json
         FROM class_plugins cp
         JOIN plugin_packages pp ON pp.plugin_id = cp.plugin_id AND pp.version = cp.version
+        LEFT JOIN plugin_projects project ON project.plugin_id = cp.plugin_id
         WHERE cp.class_id = ? AND cp.enabled = 1 AND cp.plugin_id LIKE 'rules.%'
         ORDER BY cp.plugin_id
     `).all(classId).flatMap(({ plugin_id, manifest_json }) => {

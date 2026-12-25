@@ -278,6 +278,21 @@ const V2_SCHEMA_SQL = `
         PRIMARY KEY (plugin_id, version)
     );
 
+    CREATE TABLE IF NOT EXISTS plugin_projects (
+        plugin_id TEXT PRIMARY KEY, owner_id INTEGER NOT NULL, delegate_id INTEGER,
+        fork_policy TEXT NOT NULL DEFAULT 'closed',
+        parent_id TEXT, parent_version TEXT, compared_version TEXT, root_id TEXT NOT NULL, home_class TEXT,
+        draft_json TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS plugin_update_state (
+        class_id TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        plugin_id TEXT NOT NULL, previous_version TEXT, previous_config TEXT, current_version TEXT,
+        target TEXT, due INTEGER, approved_by INTEGER, fingerprint TEXT, warning TEXT,
+        PRIMARY KEY(class_id, plugin_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_plugin_due ON plugin_update_state(due) WHERE due IS NOT NULL;
+
     CREATE TABLE IF NOT EXISTS class_plugins (
         class_id TEXT NOT NULL,
         plugin_id TEXT NOT NULL,
@@ -503,6 +518,8 @@ const V2_TABLES = Object.freeze([
     'exam_scores',
     'plugin_packages',
     'class_plugins',
+    'plugin_projects',
+    'plugin_update_state',
     'plugin_storage',
     'kiosk_pairing_codes',
     'kiosk_actor_sessions',

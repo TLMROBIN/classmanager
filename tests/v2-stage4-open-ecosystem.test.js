@@ -788,7 +788,27 @@ test('Stage 4 end-to-end: open ecosystem, 3-tier market, L3 isolated runtime, mi
             headers: { Cookie: cookieA },
             body: { pluginId: 'custom.school-house-cup', version: '2.0.0' }
         });
-        assert.equal(pubSchool2.status, 200);
+        assert.equal(pubSchool2.status, 409);
+        const post = (cookie, path, body) => request(baseUrl, path, { method:'POST', headers:{ Cookie:cookie }, body });
+        const submit = (cookie, pkg, fields={}) => post(cookie, '/api/teacher/market/submissions',
+            { pkg, note:'新计分说明', targetChannel:'school_market', ...fields });
+        const approve = sub => post(adminCookie, '/api/admin/market/submissions/'+sub.body.submission.id+'/review', {decision:'approve'});
+        const center = '/api/teacher/market/updates';
+        const change = (cookie, action, fields={}) => post(cookie, center, {pluginId:schoolReqPluginV2.pluginId,action,...fields});
+        const list = async cookie => (await request(baseUrl,center,{headers:{Cookie:cookie}})).body.items;
+        assert.equal((await submit(cookieB,schoolReqPluginV2)).status,403);
+        const submitted = await submit(cookieA,schoolReqPluginV2);
+        assert.equal(submitted.status,201, submitted.text);
+        const approved = await approve(submitted);
+        assert.equal(approved.status,200, approved.text);
+        assert.equal((await submit(cookieA,schoolReqPluginV2)).status,409);
+        const cup = () => list(cookieB).then(items=>items.find(x=>x.id===schoolReqPluginV2.pluginId));
+        assert.equal((await cup()).note,'新计分说明');
+        const fromV1 = {version:'1.0.0',target:'2.0.0'};
+        assert.equal((await change(cookieB,'schedule',fromV1)).status,200);
+        assert.ok((await cup()).due);
+        assert.equal((await change(cookieB,'cancel',fromV1)).status,200);
+        assert.equal((await cup()).due,null);
 
         // Version locking check: Teacher B MUST still be on 1.0.0, with hasUpdate: true!
         const mktBAfterV2 = await request(baseUrl, '/api/teacher/market', { headers: { Cookie: cookieB } });
@@ -812,6 +832,87 @@ test('Stage 4 end-to-end: open ecosystem, 3-tier market, L3 isolated runtime, mi
         });
         assert.equal(cfgAfterUpg.body.config.bonusPoints, 5);
         assert.equal(cfgAfterUpg.body.config.houseLabel, '青云学院');
+
+        // Rollback restores the exact configuration, scheduling is pinned and runs only once.
+        const prev = {version:'2.0.0',target:'1.0.0'};
+        assert.equal((await change(cookieB,'rollback',prev)).status,200);
+        assert.equal((await change(cookieB,'rollback',prev)).status,409);
+        assert.equal((await change(cookieB,'install',fromV1)).status,409);
+        const {runDue,nextMonday} = require('../kernel/plugin-updates');
+        const monday = Date.parse('2026-12-27T16:00:00Z');
+        assert.equal(nextMonday(monday-1),monday);
+        assert.equal(nextMonday(monday),monday+7*86400000);
+        const testDb = new Database(dbPath);
+        try {
+            const scheduled = (await change(cookieB,'schedule',fromV1)).body;
+            const updateConfig = value => request(baseUrl, '/api/teacher/plugins/custom.school-house-cup/config', {
+                method:'PUT', headers:{Cookie:cookieB}, body:{bonusPoints:value}
+            });
+            assert.equal((await updateConfig(6)).status,200);
+            runDue(testDb,scheduled.due);
+            assert.ok((await cup()).warning);
+            assert.equal((await cup()).version,'1.0.0');
+            await updateConfig(5);
+            const booked = (await change(cookieB,'schedule',fromV1)).body;
+            let events=0;
+            for (const n of [-1,0,1]) runDue(testDb,booked.due+n,()=>events++);
+            assert.equal(events,1);
+            assert.equal((await cup()).version,'2.0.0');
+        } finally { testDb.close(); }
+
+        assert.equal((await change(cookieB,'fork')).status,403);
+        assert.equal((await change(cookieB,'policy',{policy:'share'})).status,403);
+        const setPolicy = (policy,delegate='') => change(cookieA,'policy',{policy,delegate});
+        assert.equal((await setPolicy('private','teacher_b_s4')).status,200);
+        const v3 = {...schoolReqPluginV2,version:'3.0.0'};
+        const delegated = await submit(cookieB,v3);
+        assert.equal(delegated.status,201);
+        await setPolicy('private');
+        assert.equal((await approve(delegated)).status,403);
+        const fork = await change(cookieB,'fork');
+        assert.equal(fork.status,200,fork.text);
+        const draft = fork.body.draft;
+        const copyId = draft.pluginId;
+        assert.notEqual(copyId,v3.pluginId);
+        assert.equal((await change(cookieA,'edit',{pluginId:copyId})).status,403);
+        assert.equal((await submit(cookieB,draft)).status,403);
+        const local = await submit(cookieB,draft,{privateCopy:true});
+        assert.equal(local.status,201,local.text);
+        const reviewedCopy = await approve(local);
+        assert.equal(reviewedCopy.status,200,reviewedCopy.text);
+        const installCopy = cookie=>change(cookie,'install',{pluginId:copyId,target:draft.version});
+        assert.equal((await installCopy(cookieA)).status,403);
+        assert.equal((await installCopy(cookieB)).status,409);
+        assert.equal((await change(cookieB,'toggle',prev)).status,200);
+        assert.equal((await installCopy(cookieB)).status,200);
+        assert.equal((await change(cookieB,'toggle',prev)).status,409);
+        assert.equal((await change(cookieB,'toggle',{pluginId:copyId,version:draft.version})).status,200);
+        assert.equal((await change(cookieB,'toggle',prev)).status,200);
+        const revised = {...draft,version:'1.0.1',name:'改编新版本'};
+        const currentDraft = await change(cookieB,'edit',{pluginId:copyId});
+        const saving = {pluginId:copyId,draft:revised,token:currentDraft.body.token};
+        assert.equal((await change(cookieB,'save',saving)).status,200);
+        assert.equal((await change(cookieB,'save',saving)).status,409);
+        assert.equal((await change(cookieB,'edit',{pluginId:copyId})).body.draft.name,revised.name);
+        await setPolicy('share');
+        const shared = await submit(cookieB,revised);
+        assert.equal(shared.status,201);
+        await setPolicy('closed');
+        assert.equal((await approve(shared)).status,403);
+        await setPolicy('share');
+        assert.equal((await approve(shared)).status,200);
+        const changed = {...v3,configSchema:v3.configSchema.map(f=>f.key==='bonusPoints'?{...f,max:4}:f)};
+        const third = await submit(cookieA,changed);
+        assert.equal((await approve(third)).status,200);
+        const updates = await list(cookieB);
+        const mine = updates.find(x=>x.id===copyId);
+        assert.equal(mine.upstream,'3.0.0');
+        assert.ok(mine.upstreamChanges.configSchema);
+        assert.equal(mine.parentVersion,'2.0.0');
+        assert.equal(mine.version,'1.0.0');
+        const incompatible = await change(cookieB,'upgrade',{version:'2.0.0',target:'3.0.0'});
+        assert.equal(incompatible.status,400);
+        assert.equal((await cup()).version,'2.0.0');
 
         // Personal mode hides school_market & blocks requires: ['school-mode'] install
         await request(baseUrl, '/api/admin/deployment', {

@@ -285,26 +285,6 @@
                 }
             };
 
-            const handleUpgradePlugin = async (item) => {
-                const pluginId = item.pluginId || item.id;
-                const targetVersion = item.latestVersion || item.upgradableVersion || item.targetVersion || item.version;
-                if (!window.confirm(`当前插件已锁定在 v${item.installedVersion}，确认手动升级到 v${targetVersion} 吗？`)) return;
-                setBusy(true);
-                try {
-                    await apiRequest('/api/teacher/market/upgrade', {
-                        method: 'POST',
-                        body: { pluginId, targetVersion }
-                    });
-                    await loadMarketAndRunnable(channel);
-                    if (typeof refreshParentClassData === 'function') await refreshParentClassData();
-                    showToast('success', `已手动升级 ${item.name || pluginId} 至 v${targetVersion}`);
-                } catch (err) {
-                    showToast('error', err.message || '手动升级插件失败');
-                } finally {
-                    setBusy(false);
-                }
-            };
-
             const handlePublishToSchool = async (item) => {
                 const pluginId = item.pluginId || item.id;
                 const version = item.installedVersion || item.version;
@@ -554,7 +534,7 @@
                         h('div', null,
                             h('h3', { className: 'text-base font-bold text-gray-800' }, '三层插件市场（官方市场 / 本校市场 / 离线流转）'),
                             h('p', { className: 'text-xs text-gray-500 mt-0.5' },
-                                `部署模式：${deploymentMode === 'school' ? '校园模式 (school)' : '个人模式 (personal)'} · 底座版本：${kernelVersion} · 已安装插件严格锁定版本，绝不自动升级`
+                                `部署模式：${deploymentMode === 'school' ? '校园模式 (school)' : '个人模式 (personal)'} · 底座版本：${kernelVersion} · 按班锁定版本，可在更新中心预约升级`
                             ),
                             officialMarketUrl && h('p', { className: 'text-[11px] text-blue-600 mt-0.5 font-mono' }, `官方市场源：${officialMarketUrl}`)
                         ),
@@ -630,7 +610,6 @@
                                 const requiresSatisfied = item.requiresSatisfied !== false && missingRequires.length === 0;
                                 const compatible = item.compatible !== false;
                                 const installedVersion = item.installedVersion || null;
-                                const isSameInstalled = Boolean(installedVersion && installedVersion === version);
                                 const upgradeTarget = item.latestVersion || item.upgradableVersion || item.targetVersion || (installedVersion && installedVersion !== version ? version : '');
                                 const hasUpdate = Boolean(item.hasUpdate || (installedVersion && upgradeTarget && upgradeTarget !== installedVersion));
                                 const maintainerName = item.maintainerName || item.maintainer?.name || item.authorName || '未标注';
@@ -667,7 +646,7 @@
                                         ),
 
                                         installedVersion && h('div', { className: 'flex flex-wrap items-center gap-2 text-[11px]' },
-                                            h('span', { className: 'px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-medium' }, `已装锁定：v${installedVersion}（绝不自动升级）`),
+                                            h('span', { className: 'px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-medium' }, `已装锁定：v${installedVersion}（按本班选择升级）`),
                                             hasUpdate && h('span', { className: 'px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-medium' }, `有新兼容版 v${upgradeTarget}`)
                                         ),
 
@@ -690,21 +669,21 @@
                                             type: 'button', className: 'px-3 py-2 rounded-lg bg-blue-50 text-sm text-blue-700',
                                             onClick: () => deps.openQiwu(pluginId.slice('official.qiwu-'.length))
                                         }, (item.installedEnabled ? '已启用' : '未启用') + ' · 管理本班插件'),
-                                        !isSameInstalled && !(item.kind === 'rule' && installedVersion) && h('button', {
+                                        !installedVersion && h('button', {
                                             type: 'button',
                                             disabled: busy || isWithdrawn || !compatible || !requiresSatisfied,
                                             onClick: () => handleInstallPlugin(item),
                                             className: 'min-h-[34px] px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium disabled:opacity-40'
-                                        }, installedVersion ? `安装 v${version}` : '锁定安装'),
+                                        }, '锁定安装'),
 
                                         hasUpdate && h('button', {
                                             type: 'button',
                                             disabled: busy || isWithdrawn || !compatible || !requiresSatisfied,
-                                            onClick: () => handleUpgradePlugin(item),
+                                            onClick: deps.openUpdates,
                                             className: 'min-h-[34px] px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium disabled:opacity-40'
-                                        }, `手动升级至 v${upgradeTarget}`),
+                                        }, `查看更新 v${upgradeTarget}`),
 
-                                        deploymentMode === 'school' && item.kind !== 'rule' && source !== 'official_market' && (installedVersion || source === 'local' || source === 'imported') && h('button', {
+                                        deploymentMode === 'school' && item.kind !== 'rule' && source !== 'school_market' && source !== 'official_market' && (installedVersion || source === 'local' || source === 'imported') && h('button', {
                                             type: 'button',
                                             disabled: busy,
                                             onClick: () => handlePublishToSchool(item),

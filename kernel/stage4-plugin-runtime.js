@@ -576,19 +576,9 @@ const getClassPluginConfig = (db, classId, pluginId) => {
     };
 };
 
-/**
- * Validate configPatch against manifest.configSchema and persist to class_plugins.config_json.
- */
-const updateClassPluginConfig = (db, classId, pluginId, configPatch, nowMs = Date.now()) => {
-    if (!isPlainObject(configPatch)) {
-        return { ok: false, status: 400, code: 'INVALID_CONFIG_PATCH', error: '配置参数必须是 JSON 对象' };
-    }
-
-    const currentRes = getClassPluginConfig(db, classId, pluginId);
-    if (!currentRes.ok) return currentRes;
-
+const validatePluginConfig = (configSchema, configPatch) => {
     const schemaMap = new Map();
-    for (const field of currentRes.configSchema) {
+    for (const field of configSchema) {
         if (isPlainObject(field) && typeof field.key === 'string' && field.key.trim()) {
             schemaMap.set(field.key.trim(), field);
         }
@@ -697,6 +687,23 @@ const updateClassPluginConfig = (db, classId, pluginId, configPatch, nowMs = Dat
         validatedPatch[key] = rawVal;
     }
 
+    return { ok: true, validatedPatch };
+};
+
+/**
+ * Validate configPatch against manifest.configSchema and persist to class_plugins.config_json.
+ */
+const updateClassPluginConfig = (db, classId, pluginId, configPatch, nowMs = Date.now()) => {
+    if (!isPlainObject(configPatch)) {
+        return { ok: false, status: 400, code: 'INVALID_CONFIG_PATCH', error: '配置参数必须是 JSON 对象' };
+    }
+
+    const currentRes = getClassPluginConfig(db, classId, pluginId);
+    if (!currentRes.ok) return currentRes;
+
+    const check = validatePluginConfig(currentRes.configSchema, configPatch);
+    if (!check.ok) return check;
+    const { validatedPatch } = check;
     const nextConfig = {
         ...currentRes.config,
         ...validatedPatch
@@ -2425,6 +2432,7 @@ const executePluginAction = ({
 };
 
 module.exports = {
+    validatePluginConfig,
     VM_EXEC_TIMEOUT_MS,
     MAX_PLUGIN_OUTPUT_BYTES,
     MAX_PLUGIN_INTENTS,

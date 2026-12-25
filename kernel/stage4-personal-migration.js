@@ -17,6 +17,7 @@ const {
 const { bumpClassMetaUpdatedAt } = require('./ledger-service');
 const { KERNEL_VERSION, validatePluginPackage } = require('./stage3-plugin-engine');
 
+const policy = require('./plugin-policy');
 const MAX_MIGRATION_BUNDLE_BYTES = 10 * 1024 * 1024;
 const MAX_INITIAL_STUDENTS = 200;
 const VALID_TERMINAL_MODES = new Set(['kiosk_only', 'tablet_first', 'hybrid']);
@@ -1081,8 +1082,10 @@ const importClassMigrationBundle = (db, {
             if (!isPlainObject(p) || !p.pluginId || !p.version) continue;
             const cleanPid = String(p.pluginId).trim();
             const cleanVer = String(p.version).trim();
+            const project = cleanPid.startsWith('official.') ? {} : policy.project(db, cleanPid);
+            if (project.parent_id || (p.enabled && policy.activationConflict(db, effectiveClassId, cleanPid))) continue;
             const validatedPkg = validatedCustomPackages.get(`${cleanPid}@${cleanVer}`);
-            if (validatedPkg) {
+            if (validatedPkg && (!project.owner_id || policy.canMaintain(project, operatorId))) {
                 insertPackageIgnoreStmt.run(
                     validatedPkg.pluginId,
                     validatedPkg.version,

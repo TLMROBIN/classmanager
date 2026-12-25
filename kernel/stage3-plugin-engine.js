@@ -1250,6 +1250,10 @@ const listClassPlugins = (db, classId, kernelVersion = KERNEL_VERSION) => {
 };
 
 const toggleClassPlugin = (db, classId, pluginId, enabled, nowMs = Date.now(), kernelVersion = KERNEL_VERSION) => {
+    if (enabled) {
+        const conflict = require('./plugin-policy').activationConflict(db, classId, String(pluginId).trim());
+        if (conflict) return conflict;
+    }
     const cleanPluginId = String(pluginId || '').trim();
     const row = db.prepare(`
         SELECT
@@ -1290,6 +1294,9 @@ const toggleClassPlugin = (db, classId, pluginId, enabled, nowMs = Date.now(), k
     }
 
     db.transaction(() => {
+        if (!nextEnabled) {
+            db.prepare('UPDATE plugin_update_state SET due=NULL,target=NULL WHERE class_id=? AND plugin_id=? AND due IS NOT NULL').run(classId,cleanPluginId);
+        }
         db.prepare(`
             UPDATE class_plugins
             SET enabled = ?, disabled_reason = ?
@@ -1688,6 +1695,9 @@ const promotePluginSandboxDraft = (db, {
         delete manifest.uiCode;
 
         const defaultConfig = buildDefaultPluginConfig(pkg.configSchema);
+        if (db.prepare('SELECT 1 FROM plugin_packages WHERE plugin_id=? UNION SELECT 1 FROM plugin_projects WHERE plugin_id=?').get(pkg.pluginId, pkg.pluginId)) {
+            return { ok:false, status:409, code:'PLUGIN_ID_EXISTS', error:'已有插件请从更新中心提交新版本' };
+        }
         const maintainerName = String(pkg.maintainer?.name || ownerUsername || '').trim();
         const authorName = String(ownerUsername || pkg.maintainer?.name || '').trim();
 

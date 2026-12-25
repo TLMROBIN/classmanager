@@ -934,10 +934,10 @@
             idDiv.textContent = `${sub.pluginId} · v${sub.version}`;
             nameTd.appendChild(titleDiv);
             nameTd.appendChild(idDiv);
-            if (sub.package?.apiVersion === 'cm-rule/v1') {
+            if (sub.package) {
                 const details = document.createElement('details');
                 const summary = document.createElement('summary');
-                summary.textContent = '查看待签发规则';
+                summary.textContent = sub.package.apiVersion === 'cm-rule/v1' ? '查看待签发规则' : '查看插件内容与权限';
                 const content = document.createElement('pre');
                 content.className = 'mt-1 whitespace-pre-wrap break-all text-xs';
                 content.textContent = JSON.stringify(sub.package, null, 2);
@@ -949,7 +949,7 @@
             const metaTd = document.createElement('td');
             metaTd.className = 'px-3 py-2 text-gray-700';
             const chDiv = document.createElement('div');
-            chDiv.textContent = sub.targetChannel === 'school_market' ? '本校市场 (school_market)' : '官方市场 (official_market)';
+            chDiv.textContent = sub.validation?.privateCopy ? '仅改编班级可用' : sub.targetChannel === 'school_market' ? '本校市场 (school_market)' : '官方市场 (official_market)';
             const subDiv = document.createElement('div');
             subDiv.className = 'text-[11px] text-gray-500';
             subDiv.textContent = `投稿教师：${sub.submitterName || `#${sub.submitterTeacherId}`}`;
@@ -962,7 +962,7 @@
             const stBadge = document.createElement('span');
             if (sub.status === 'approved') {
                 stBadge.className = 'inline-block px-2 py-0.5 rounded bg-green-100 text-green-700 font-medium';
-                stBadge.textContent = '已批准（已加签）';
+                stBadge.textContent = '已批准';
             } else if (sub.status === 'rejected') {
                 stBadge.className = 'inline-block px-2 py-0.5 rounded bg-red-100 text-red-700 font-medium';
                 stBadge.textContent = '已驳回';
@@ -985,7 +985,7 @@
                 const approveBtn = document.createElement('button');
                 approveBtn.type = 'button';
                 approveBtn.className = 'text-green-700 hover:text-green-900 font-medium';
-                approveBtn.textContent = '批准并加签';
+                approveBtn.textContent = '批准发布';
                 approveBtn.addEventListener('click', () => {
                     void reviewAdminMarketSubmission(sub, 'approve');
                 });
