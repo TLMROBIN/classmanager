@@ -216,6 +216,7 @@ const ensureOfficialPluginCatalog = (db) => {
             maintenance_status = excluded.maintenance_status,
             kernel_compat = excluded.kernel_compat,
             manifest_json = excluded.manifest_json
+        WHERE plugin_packages.plugin_id NOT LIKE 'official.qiwu-%'
     `);
 
     const transaction = db.transaction(() => {

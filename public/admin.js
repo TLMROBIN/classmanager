@@ -775,7 +775,8 @@
             chDiv.textContent = item.channel === 'school_market' ? '本校市场 (school_market)' : '官方市场 (official_market)';
             const maintDiv = document.createElement('div');
             maintDiv.className = 'text-[11px] text-gray-500';
-            maintDiv.textContent = `维护人：${item.maintainerName || item.authorName || '未指定'}`;
+            maintDiv.textContent = item.authorizedMaintainer !== undefined
+                ? '授权维护教师　'+(item.authorizedMaintainer || '未指定') : `维护人：${item.maintainerName || item.authorName || '未指定'}`;
             channelTd.appendChild(chDiv);
             channelTd.appendChild(maintDiv);
             tr.appendChild(channelTd);
@@ -824,8 +825,19 @@
             const transferBtn = document.createElement('button');
             transferBtn.type = 'button';
             transferBtn.className = 'text-blue-600 hover:text-blue-800';
-            transferBtn.textContent = '转移维护人';
-            transferBtn.addEventListener('click', () => {
+            const qiwuRoot = item.pluginId.startsWith('official.qiwu-');
+            transferBtn.textContent = qiwuRoot ? '授权维护教师' : '转移维护人';
+            transferBtn.addEventListener('click', async () => {
+                if (qiwuRoot) {
+                    const username = window.prompt('填写「'+item.name+'」维护教师的登录名，留空撤销现有授权。新版仍需管理员审核。',item.authorizedMaintainer || '');
+                    if (username===null) return;
+                    const res=await fetchWithAuth('/api/admin/market/'+item.pluginId+'/qiwu-maintainer',{
+                        method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({username})
+                    });
+                    if (res?.ok) await loadAdminMarket();
+                    if (res) alert(res.ok ? (username.trim()?'已授权 '+username.trim():'已撤销授权') : (await parseJsonResponse(res)).error);
+                    return;
+                }
                 const nextMaintainer = window.prompt(
                     `请输入插件「${item.name || item.pluginId}」的新维护人名称：`,
                     item.maintainerName || item.authorName || ''

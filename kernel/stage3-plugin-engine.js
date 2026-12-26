@@ -1278,6 +1278,15 @@ const toggleClassPlugin = (db, classId, pluginId, enabled, nowMs = Date.now(), k
     const compatRange = row.kernel_compat || manifest.kernelCompat || '';
     const compatible = Boolean(compatRange) && isKernelCompatSatisfied(compatRange, kernelVersion);
     const nextEnabled = Boolean(enabled);
+    if (nextEnabled && require('./qiwu-packages').isId(cleanPluginId)) {
+        const pkg = db.prepare('SELECT * FROM plugin_packages WHERE plugin_id=? AND version=?').get(cleanPluginId,row.version);
+        const owner = db.prepare('SELECT owner_teacher_id FROM classes WHERE id=?').get(classId);
+        const result = require('./stage4-market').validateMarketInstallableRow({
+            db,classId,row:pkg,teacherId:owner?.owner_teacher_id,
+            deploymentMode:require('./auth-adapter').getDeploymentSettings(db).mode
+        });
+        if (!result.ok) return result;
+    }
 
     if (nextEnabled && !compatible) {
         db.prepare(`

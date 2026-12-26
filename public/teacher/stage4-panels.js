@@ -669,6 +669,9 @@
                                             type: 'button', className: 'px-3 py-2 rounded-lg bg-blue-50 text-sm text-blue-700',
                                             onClick: () => deps.openQiwu(pluginId.slice('official.qiwu-'.length))
                                         }, (item.installedEnabled ? '已启用' : '未启用') + ' · 管理本班插件'),
+                                        item.kind === 'qiwu' && installedVersion && !hasUpdate && h('button', {
+                                            type:'button', className:'px-3 py-2 rounded-lg bg-blue-50 text-sm text-blue-700', onClick:deps.openUpdates
+                                        },'版本与改编'),
                                         !installedVersion && h('button', {
                                             type: 'button',
                                             disabled: busy || isWithdrawn || !compatible || !requiresSatisfied,
@@ -690,14 +693,14 @@
                                             className: 'min-h-[34px] px-3 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-medium'
                                         }, '发布到本校市场'),
 
-                                        !item.isBuiltinOfficial && !String(pluginId).startsWith('official.') && h('button', {
+                                        item.kind !== 'qiwu' && !item.isBuiltinOfficial && !String(pluginId).startsWith('official.') && h('button', {
                                             type: 'button',
                                             disabled: busy,
                                             onClick: () => handleExportPlugin(item),
                                             className: 'min-h-[34px] px-3 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-medium'
                                         }, item.kind === 'rule' ? '导出 .cmrule.json' : '导出 .cmplugin.json'),
 
-                                        item.kind !== 'rule' && h('button', {
+                                        item.kind === 'plugin' && h('button', {
                                             type: 'button',
                                             disabled: busy,
                                             onClick: () => handlePrefillSubmission(item),

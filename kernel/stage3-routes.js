@@ -180,6 +180,7 @@ const registerStage3Routes = ({
     ];
 
     const qiwu = require('./qiwu');
+    const packages = require('./qiwu-packages');
     const handleQiwu = student => (req, res) => {
         if (!student && !requireClassPermission(req, res, 'owner')) return;
         if (student && !req.student?.enrollmentId) return res.status(403).json({ error: '仅在籍学生可访问' });
@@ -193,9 +194,15 @@ const registerStage3Routes = ({
         res.setHeader('Cache-Control', 'no-store');
         try {
             const run = ctx.db.transaction(() => {
-                if (!qiwu.enabled(ctx.db, ctx.classId).includes(key)) return null;
+                const active = packages.active(ctx.db,ctx.classId);
+                if (!Object.hasOwn(active,key)) return null;
+                ctx.pkg = active[key];
+                const {pluginId,version,settings,name} = ctx.pkg;
+                if (save && req.body?.release && req.body.release !== pluginId+'@'+version) {
+                    throw Object.assign(new Error('插件版本已切换，请刷新后再操作'),{qiwuStatus:409});
+                }
                 if (save) qiwu.mutate(ctx, key, req.body || {});
-                return qiwu.snapshot(ctx, key);
+                return { ...qiwu.snapshot(ctx, key), release:pluginId+'@'+version, settings, name };
             });
             const view = save ? run.immediate() : run();
             if (!view) return res.status(403).json({ error: '本班未启用此插件' });
@@ -683,6 +690,11 @@ const registerStage3Routes = ({
         const store = getRequestDataStore(req);
         const classId = store.ensureClassId();
         const plugins = listClassPlugins(store.db, classId, KERNEL_VERSION);
+        const active = packages.active(store.db,classId);
+        for (const [key,pkg] of Object.entries(active)) {
+            const item = plugins.find(p=>p.pluginId===pkg.pluginId);
+            if (item) item.qiwuKey = key;
+        }
         return res.json({
             success: true,
             kernelVersion: KERNEL_VERSION,

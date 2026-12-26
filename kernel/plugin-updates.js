@@ -1,3 +1,4 @@
+const qiwu = require('./qiwu-packages');
 const crypto = require('crypto');
 const market = require('./stage4-market');
 const { getDeploymentSettings } = require('./auth-adapter');
@@ -23,17 +24,27 @@ const compareFields = (a, b) => {
     for (const k of ['requires','permissions','emits','subscribes','configSchema','rules','slots','serverCode','uiCode','kernelCompat']) {
         if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) changes[k] = [a[k] ?? null, b[k] ?? null];
     }
+    if (a.apiVersion===qiwu.apiVersion && b.apiVersion===qiwu.apiVersion) {
+        for (const [k,v] of Object.entries(a.settings)) {
+            if (v!==b.settings[k]) changes['settings.'+k] = [v,b.settings[k]];
+        }
+        for (const k of ['name','description']) if (a[k]!==b[k]) changes[k]=[a[k],b[k]];
+    }
     return changes;
 };
 function dashboard(ctx) {
     const {db, classId, teacherId} = ctx;
-    const ids = db.prepare(`SELECT plugin_id FROM class_plugins WHERE class_id=? AND plugin_id NOT LIKE 'official.%'
+    const ids = db.prepare(`SELECT plugin_id FROM class_plugins WHERE class_id=? AND (plugin_id NOT LIKE 'official.%' OR plugin_id LIKE 'official.qiwu-%')
         UNION SELECT plugin_id FROM plugin_projects WHERE (owner_id=? OR delegate_id=?) AND (home_class IS NULL OR home_class=?)
         UNION SELECT plugin_id FROM plugin_packages WHERE author_teacher_id=? AND source<>'fork'`)
         .all(classId, teacherId, teacherId, classId, teacherId);
+    const active = qiwu.active(db,classId);
+    const pending = new Map(db.prepare(`SELECT plugin_id,version FROM plugin_market_submissions
+        WHERE submitter_teacher_id=? AND status='pending' ORDER BY created_at_ms`).all(teacherId)
+        .map(row=>[row.plugin_id,row.version]));
     const items = [];
     for (const {plugin_id:id} of ids) {
-        if (!/^(custom|rules)\./.test(id)) continue;
+        if (!qiwu.isId(id) && !/^(custom|rules)\./.test(id)) continue;
         const p = project(db, id);
         const cp = installed(ctx, id);
         const manage = canMaintain(p, teacherId) && (!p.home_class || p.home_class === classId);
@@ -54,10 +65,14 @@ function dashboard(ctx) {
         const release = target && db.prepare(`SELECT validation_json FROM plugin_market_submissions
             WHERE plugin_id=? AND version=? AND status='approved' ORDER BY reviewed_at_ms DESC LIMIT 1`).get(id, target.version);
         const delegate = owner && p.delegate_id && db.prepare('SELECT username FROM users WHERE id=?').get(p.delegate_id);
+        const feature = qiwu.root(p.root_id) && p.root_id.slice(qiwu.prefix.length);
+        const running = feature && active[feature];
         items.push({
-            id, name: base ? source(base).name : draft.name, author: base?.author_name,
+            feature:feature || null, fields:qiwu.fields[feature], settings:feature ? (base ? source(base) : draft).settings : undefined,
+            running:running && {id:running.pluginId,version:running.version,name:running.name,settings:running.settings},
+            id, pending:pending.get(id), name: base ? source(base).name : draft.name, author: base?.author_name,
             version: cp?.version, enabled: !!cp?.enabled, latest: last?.version,
-            channel: last?.source === 'official_market' || ctx.deploymentMode !== 'school' ? 'official_market' : 'school_market',
+            channel: qiwu.root(id) || last?.source === 'official_market' || ctx.deploymentMode !== 'school' ? 'official_market' : 'school_market',
             target: target?.version, note: release && JSON.parse(release.validation_json).releaseNote,
             changes: target && row ? compareFields(source(row), source(target)) : {},
             due: st?.due, planned: st?.target, warning: st?.warning,
@@ -82,7 +97,7 @@ function editProject(ctx, id, body) {
     const row = cp && packageRow(db,id,cp.version);
     if (body.action === 'fork') {
         if (!row || p.parent_id || p.fork_policy === 'closed' || !allowed(ctx,row)) return denied('该版本未授权改编',403);
-        const forkId = id.split('.')[0] + '.fork-' + crypto.randomBytes(10).toString('hex');
+        const forkId = (qiwu.root(id) ? 'qiwu' : id.split('.')[0]) + '.fork-' + crypto.randomBytes(10).toString('hex');
         const draft = { ...source(row), pluginId:forkId, version:'1.0.0' };
         for (const field of ['author','authorName','maintainer','maintainerName']) delete draft[field];
         draft.name = (draft.name + ' · 我的版本').slice(0,40);
@@ -120,6 +135,10 @@ function editProject(ctx, id, body) {
     if (body.action === 'save' && body.draft?.pluginId === id && market.isValidSemver(body.draft.version)
         && typeof body.draft.name === 'string' && body.draft.name.trim()) {
         if (body.token !== draftToken(p.draft_json)) return denied('草稿已被其他维护者更新，请保留当前内容并重新打开');
+        if (qiwu.isId(id)) {
+            const validation=qiwu.validate(body.draft);
+            if (!validation.valid || p.root_id!==qiwu.prefix+body.draft.feature) return denied(validation.errors.join('，') || '不可更换插件功能',400);
+        }
         const json = JSON.stringify(body.draft);
         if (Buffer.byteLength(json) > 512000) return denied('草稿超过 500 KB',400);
         const parent = p.parent_id && newest(ctx,p.parent_id);
@@ -139,11 +158,36 @@ function editProject(ctx, id, body) {
 function act(ctx, body) {
     const {db, classId, teacherId, nowMs} = ctx;
     const id = String(body.pluginId || '').trim();
-    if (!/^(custom|rules)\.[a-z0-9-]{2,48}$/.test(id)) return denied('仅适用于教师插件或规则包',400);
+    if (!qiwu.isId(id) && !/^(custom|rules)\.[a-z0-9-]{2,48}$/.test(id)) return denied('仅适用于教师插件或规则包',400);
     if (['edit','save','policy','fork'].includes(body.action)) return editProject(ctx,id,body);
     const cp = installed(ctx,id);
+    if (body.action === 'collect' && qiwu.isId(id) && !qiwu.root(id)) {
+        return market.installMarketPlugin(db,{classId,teacherId,nowMs,pluginId:id,version:body.target,inactive:true});
+    }
+    if (body.action === 'trial' && cp && qiwu.isId(id) && project(db,id).root_id==='official.qiwu-week') {
+        const active = qiwu.active(db,classId).week;
+        const row = packageRow(db,id,cp.version);
+        if (!active || !allowed(ctx,row)) return denied('请先启用一个可用的周评版本');
+        return require('./qiwu').trialWeek({db,classId,now:nowMs},active,source(row));
+    }
     if (body.action === 'install') return market.installMarketPlugin(db,{classId,teacherId,nowMs,pluginId:id,version:body.target});
     if (!cp || cp.version !== body.version) return denied('当前版本已经变化，请刷新后再试');
+    if (body.action === 'switch' && qiwu.isId(id) && !cp.enabled) {
+        const feature = project(db,id).root_id.slice(qiwu.prefix.length);
+        const current = qiwu.active(db,classId)[feature];
+        if (!current || body.from!==current.pluginId+'@'+current.version ||
+            !allowed(ctx,packageRow(db,id,cp.version))) return denied('使用中的版本已变化或目标不可用，请刷新');
+        // Never expose a gap in approval enforcement between disabling and enabling.
+        try {
+            return db.transaction(()=>{
+                const off = toggleClassPlugin(db,classId,current.pluginId,false,nowMs);
+                if (!off.ok) throw off;
+                const on = toggleClassPlugin(db,classId,id,true,nowMs);
+                if (!on.ok) throw on;
+                return on;
+            })();
+        } catch (e) { if (e.ok===false) return e; throw e; }
+    }
     if (body.action === 'toggle') {
         const row = packageRow(db,id,cp.version);
         if (!cp.enabled && (!row || row.maintenance_status === 'withdrawn')) return denied('该版本不可启用');
@@ -221,7 +265,7 @@ function register({app, db, teacherAuthChain, requireClassPermission, getRequest
         }
         const result = store.db.transaction(() => act(ctx,req.body || {})).immediate();
         if (!result.ok) return res.status(result.status || 400).json(result);
-        if (['install','upgrade','toggle','rollback'].includes(req.body.action)) {
+        if (['install','upgrade','toggle','rollback','switch','collect'].includes(req.body.action)) {
             sseHub?.broadcastStateUpdate?.(ctx.classId,'plugin',{pluginId:req.body.pluginId,action:req.body.action},req.testSession?.id || null);
         }
         return res.json(result);

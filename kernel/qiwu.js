@@ -1,7 +1,7 @@
 // Optional, host-owned qiwu7 adaptations. No student data in the marketplace manifest.
 const { STD_EVENTS } = require('./event-bus');
 const { randomUUID, createHash } = require('node:crypto');
-const { QIWU_PLUGINS } = require('./plugins');
+const packages = require('./qiwu-packages');
 const { readPluginStorageRow, upsertPluginStorageValue, updateDomainFlag } = require('./v2-store');
 const { getStudentLegacyRef, buildV1CompatibleMeta, bumpClassMetaUpdatedAt } = require('./ledger-service');
 const { buildTreasureSnapshotForStudent, performTreasureRedeem } = require('./student-actions');
@@ -9,7 +9,7 @@ const { buildStudentGrowthArchive } = require('./stage2-growth');
 
 const prefix = 'official.qiwu-';
 const day = 86400000;
-const maxTimer = 4 * 3600000;
+const settings = (ctx,key) => ctx.pkg?.settings || packages.defaults(key);
 const dayStart = ms => Math.floor((ms + day / 3) / day) * day - day / 3;
 const date = ms => new Date(ms + day / 3).toISOString().slice(0, 10);
 const monday = ms => dayStart(ms) - ((Math.floor((ms + day / 3) / day) + 3) % 7) * day;
@@ -25,8 +25,7 @@ function points(n, max = 50) {
     return n;
 }
 function enabled(db, classId) {
-    const ids = new Set(db.prepare("SELECT plugin_id FROM class_plugins WHERE class_id=? AND enabled=1 AND plugin_id LIKE 'official.qiwu-%'").all(classId).map(r => r.plugin_id));
-    return QIWU_PLUGINS.filter(p => ids.has(p.pluginId)).map(p => p.pluginId.slice(prefix.length));
+    return Object.keys(packages.active(db, classId));
 }
 function read(ctx, key, storageKey = 'state', fallback = {}) {
     const row = readPluginStorageRow(ctx.db, ctx.classId, prefix + key, storageKey);
@@ -50,6 +49,7 @@ function member({ db, classId }, id) {
 // Weekly scores are an evaluation snapshot, never a second posting to the wallet.
 function preview(ctx, cfg, start) {
     const { db, classId } = ctx;
+    const {base, weight} = settings(ctx,'week');
     const totals = db.prepare(`SELECT enrollment_id, SUM(delta_zizai-delta_penalty) AS net FROM point_ledger
         WHERE class_id=? AND status='applied' AND event_ts_ms>=? AND event_ts_ms<? GROUP BY enrollment_id`)
         .all(classId, start, start + 7 * day);
@@ -59,11 +59,11 @@ function preview(ctx, cfg, start) {
     const rows = roster(ctx).map(r => {
         const bonus = roles.filter(a => a.enrollment_id === r.id).reduce((sum, a) => sum + (cfg.roles?.[a.id] || 0), 0);
         const delta = net.get(r.id) || 0;
-        return { ...r, bonus, delta, score: Number(((cfg.base ?? 5) + bonus + delta).toFixed(2)) };
+        return { ...r, bonus, delta, score: Number(((cfg.base ?? base) + bonus + delta * weight).toFixed(2)) };
     }).sort((a,b) => b.score - a.score);
     const groups = new Map();
     for (const r of rows) if (r.team) groups.set(r.team, (groups.get(r.team) || 0) + r.score);
-    return { start: date(start), base: cfg.base ?? 5, rows,
+    return { start: date(start), base: cfg.base ?? base, weight, rows,
         groups: Array.from(groups, ([name, score]) => ({ name, score: Number(score.toFixed(2)) })).sort((a,b) => b.score - a.score) };
 }
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -79,6 +79,13 @@ function weekView(ctx, state) {
     return { ...state, current, history, last, check: digest(last),
         positions: db.prepare('SELECT id,name FROM class_roles WHERE class_id=?').all(classId) };
 }
+function trialWeek(ctx,active,candidate) {
+    const state = read(ctx,'week');
+    const score = pkg => preview({...ctx,pkg},state,monday(ctx.now)).rows;
+    const existing = new Map(score(active).map(row=>[row.id,row.score]));
+    const rows = score(candidate).map(row=>({name:row.name, before:existing.get(row.id), after:row.score}));
+    return {ok:true, rows};
+}
 function closeWeek(ctx, state, body) {
     const last = preview(ctx, state, monday(ctx.now) - 7 * day);
     requireValid(body.check === digest(last) && last.rows.length, '上周数据已变化或没有学生，请刷新后核对', 409);
@@ -90,7 +97,7 @@ function closeWeek(ctx, state, body) {
 function timerView(ctx, id, timer) {
     const days = { ...timer.days };
     requireValid(!timer.from || (Number.isSafeInteger(timer.from) && timer.from > 0 &&
-        [1500000, maxTimer].includes(timer.limit) && Number.isSafeInteger(timer.elapsed) &&
+        Number.isInteger(timer.limit / 60000) && timer.limit > 0 && timer.limit <= 240 * 60000 && Number.isSafeInteger(timer.elapsed) &&
         timer.elapsed >= 0 && timer.elapsed <= timer.limit), '计时记录格式错误');
     const stop = timer.from ? Math.min(ctx.now, timer.from + timer.limit - timer.elapsed) : 0;
     for (let t = timer.from; t && t < stop;) {
@@ -102,7 +109,7 @@ function timerView(ctx, id, timer) {
     const recent = Array.from({ length: 7 }, (_, i) => ({ day: date(ctx.now - day*i), ms: days[date(ctx.now - day*i)] || 0 }));
     let streak = 0;
     for (let t = ctx.now; days[date(t)] >= 60000; t -= day) streak++;
-    return { days, elapsed, recent, streak, id, limit: timer.limit, running: !!timer.from && elapsed < timer.limit };
+    return { days, elapsed, recent, streak, id, limit: timer.limit, pomodoro: timer.pomodoro ?? (timer.limit === 1500000), running: !!timer.from && elapsed < timer.limit };
 }
 function changeTimer(ctx, state, body) {
     const current = timerView(ctx, ctx.me, state);
@@ -112,7 +119,9 @@ function changeTimer(ctx, state, body) {
     if (body.action === 'start') {
         requireValid(!state.limit || current.elapsed === state.limit, '请先结束上一次计时', 409);
         state.elapsed = 0;
-        state.limit = body.pomodoro === true ? 1500000 : maxTimer;
+        const rules = settings(ctx,'timer');
+        state.pomodoro = body.pomodoro === true;
+        state.limit = (state.pomodoro ? rules.minutes : rules.free) * 60000;
         state.from = ctx.now;
     } else if (body.action === 'pause' && current.running) state.from = null;
     else if (body.action === 'resume' && !state.from && current.elapsed < state.limit) state.from = ctx.now;
@@ -124,21 +133,23 @@ function changeTimer(ctx, state, body) {
 }
 
 const categories = ['考勤说明','学生自荐','匿名表扬'];
-function publicWall(state) {
+function publicWall(state, count) {
     return (state.list || []).filter(r => r.kind === '匿名表扬' && r.status === '已通过')
-        .slice(0, 12).map(r => ({ text: r.content, time: r.time }));
+        .slice(0, count).map(r => ({ text: r.content, time: r.time }));
 }
 function board(db, classId) {
-    const keys = enabled(db, classId);
+    const active = packages.active(db,classId);
+    const keys = Object.keys(active);
     const state = keys.includes('requests') ? read({ db, classId }, 'requests') : {};
     const rule = keys.includes('rules') && read({ db, classId }, 'rules').versions?.[0];
-    return { wall: state.kinds && !state.kinds.includes('匿名表扬') ? [] : publicWall(state),
-        rule: rule ? { title: rule.title, body: rule.body.slice(0, 160) } : null };
+    return { wall: state.kinds && !state.kinds.includes('匿名表扬') ? [] : publicWall(state, active.requests?.settings.wall || 0),
+        rule: rule && active.rules.settings.preview ? { title: rule.title, body: rule.body.slice(0, active.rules.settings.preview) } : null };
 }
 function inbox(ctx) {
+    const {count,threshold} = settings(ctx,'inbox');
     return ctx.db.prepare(`SELECT id, event_ts_ms AS time, reason, delta_balance AS delta
         FROM point_ledger WHERE class_id=? AND enrollment_id=? AND status='applied'
-        ORDER BY event_ts_ms DESC, seq DESC, rowid DESC LIMIT 80`).all(ctx.classId, ctx.me);
+        AND abs(delta_balance)>=? ORDER BY event_ts_ms DESC, seq DESC, rowid DESC LIMIT ?`).all(ctx.classId, ctx.me,threshold,count);
 }
 function snapshot(ctx, key) {
     const { me } = ctx;
@@ -165,7 +176,7 @@ function snapshot(ctx, key) {
             const list = state.list || [];
             const kinds = state.kinds || categories;
             const visible = me ? list.filter(r => r.owner === me) : list;
-            return { revision, kinds, wall: kinds.includes('匿名表扬') ? publicWall(state) : [],
+            return { revision, kinds, wall: kinds.includes('匿名表扬') ? publicWall(state, settings(ctx,key).wall) : [],
                 list: key === 'orders' ? visible.map(({ token, ...order }) => order) : visible };
         }
     }
@@ -212,7 +223,8 @@ function quote(ctx, row, itemId) {
 // Both new terminals pass through this gate. V1 keeps its own workflow.
 function redeemOrQueue(options) {
     const { db, classId, enrollmentId, itemId, idempotencyKey, nowMs } = options;
-    if (!enabled(db, classId).includes('orders')) return performTreasureRedeem(options);
+    const pkg = packages.active(db,classId).orders;
+    if (!pkg) return performTreasureRedeem(options);
     try {
         return db.transaction(() => {
             const ctx = { db, classId };
@@ -226,8 +238,9 @@ function redeemOrQueue(options) {
                 requireValid(old.itemId === id, '重复请求的商品不一致', 409);
                 return { ok: true, pending: old.status === '待审', replayed: true, itemName: old.name, orderStatus: old.status };
             }
-            requireValid(state.list.filter(o => o.owner === row.id && o.time >= dayStart(nowMs)).length < 20, '当日兑换申请已达上限', 429);
+            requireValid(state.list.filter(o => o.owner === row.id && o.time >= dayStart(nowMs)).length < pkg.settings.daily, '当日兑换申请已达上限', 429);
             requireValid(!state.list.some(o => o.owner === row.id && o.itemId === id && o.status === '待审'), '已有该商品的待审申请', 409);
+            requireValid(state.list.filter(o=>o.owner===row.id && o.status==='待审').length < pkg.settings.pending, '待审申请已达上限',429);
             const item = quote(ctx, row, id);
             state.list.unshift({ id: randomUUID(), itemId: id, token, owner: row.id, student: row.name, name: item.name,
                 cost: item.currentPrice, status: '待审', time: nowMs });
@@ -285,7 +298,7 @@ function review(ctx, key, state, body) {
                     itemId: entry.itemId, operatorLabel: '班主任批准兑换', nowMs: now, idempotencyKey: entry.id });
                 requireValid(result.ok && !result.replayed, result.error || '该笔兑换已执行', 409);
             } else if (entry.kind === '学生自荐') {
-                entry.points = points(body.points ?? 0);
+                entry.points = points(body.points ?? 0,settings(ctx,key).reward);
                 if (entry.points) credit(ctx, row, entry.points, entry, false);
             }
             entry.status = '已通过';
@@ -308,7 +321,7 @@ function mutate(ctx, key, body) {
         const content = text(body.content, 300);
         state.list ||= [];
         const today = state.list.filter(r => r.owner === me && r.time >= dayStart(now));
-        requireValid(today.length < 10 && !today.some(r => r.kind === body.kind && r.content === content && r.status === '待审'), '请勿重复提交，每日最多十条', 409);
+        requireValid(today.length < settings(ctx,key).daily && !today.some(r => r.kind === body.kind && r.content === content && r.status === '待审'), '重复申请或已达每日上限', 409);
         state.list.unshift({ id: randomUUID(), owner: me, student: row.name, kind: body.kind, content, status: '待审', time: now });
     } else if (key === 'timer' && me) {
         requireValid(body.revision === (state.revision || 0), '计时已在其他设备变化，请刷新', 409);
@@ -316,7 +329,7 @@ function mutate(ctx, key, body) {
     } else if (key === 'inbox' && me && op === 'read') {
         const ids = inbox(ctx).map(r => r.id);
         requireValid(Array.isArray(body.ids), '缺少消息编号');
-        state.read = ids.filter(id => body.ids.includes(id) || state.read?.includes(id));
+        state.read = [...new Set([...(state.read || []),...ids.filter(id=>body.ids.includes(id))])].slice(-160);
     } else {
         requireValid(!me, '仅限班主任', 403);
         requireValid(body.revision === (state.revision || 0), '数据有变化，请刷新后重试', 409);
@@ -332,7 +345,7 @@ function mutate(ctx, key, body) {
             const image = body.image || '';
             requireValid(typeof image === 'string' && (!image || (image.length <= 280000 && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]+=*$/.test(image))), '请选用 200 KB 以下的 PNG 或 JPEG');
             state.versions ||= [];
-            state.versions.unshift({ title: text(body.title, 48), body: text(body.content, 4000), image, time: now });
+            state.versions.unshift({ title: text(body.title, 48), body: text(body.content, settings(ctx,key).length), image, time: now });
         } else if (key === 'reports' && op === 'publish') {
             const row = member(ctx, body.id);
             const info = buildStudentGrowthArchive(db, {
@@ -341,11 +354,11 @@ function mutate(ctx, key, body) {
             requireValid(info.ok, '生成成长档案失败');
             const exams = db.prepare(`SELECT a.title, a.exam_date AS date, e.scores_json AS scores FROM exam_archives a
                 JOIN exam_scores e ON a.id=e.exam_archive_id AND a.class_id=e.class_id
-                WHERE a.class_id=? AND e.enrollment_id=? ORDER BY a.exam_date DESC, a.sort_order LIMIT 6`).all(classId, row.id)
+                WHERE a.class_id=? AND e.enrollment_id=? ORDER BY a.exam_date DESC, a.sort_order LIMIT ?`).all(classId, row.id, settings(ctx,key).exams)
                 .map(e => ({ title: e.title, date: e.date, scores: Object.fromEntries(Object.entries(JSON.parse(e.scores || '{}') || {})
                     .filter(([k,v]) => !k.startsWith('_') && typeof v === 'number')) }));
             state.list ||= [];
-            state.list.unshift({ reportId: randomUUID(), id: row.id, name: row.name, time: now, note: text(body.note, 500),
+            state.list.unshift({ reportId: randomUUID(), id: row.id, name: row.name, time: now, note: text(body.note, settings(ctx,key).length),
                 net: info.overview.netPoints, attendance: info.attendance.attendanceRate, tasks: info.tasksAndDuties.completedTasks.length, exams });
         } else if (key === 'reports' && op === 'withdraw') {
             const report = state.list?.find(r => r.reportId === body.reportId && !r.withdrawn);
@@ -357,4 +370,4 @@ function mutate(ctx, key, body) {
     write(ctx, key, storageKey, state);
 }
 
-module.exports = { enabled, board, redeemOrQueue, snapshot, mutate };
+module.exports = { trialWeek, enabled, board, redeemOrQueue, snapshot, mutate };

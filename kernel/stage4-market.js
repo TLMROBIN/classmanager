@@ -1,4 +1,5 @@
 const policy = require('./plugin-policy');
+const qiwu = require('./qiwu-packages');
 const crypto = require('crypto');
 const {
     KERNEL_VERSION,
@@ -118,6 +119,7 @@ const isRulePackage = (pkg) => pkg?.apiVersion === 'cm-rule/v1';
 const isRulePluginId = (id) => typeof id === 'string' && /^rules\.[a-z0-9-]{2,40}$/.test(id);
 
 const validateMarketPackage = (pkg, { kernelVersion }) => {
+    if (pkg?.apiVersion === qiwu.apiVersion || qiwu.isId(pkg?.pluginId)) return qiwu.validate(pkg);
     if (!isRulePackage(pkg)) return validatePluginPackage(pkg, { kernelVersion });
 
     const validation = validateRuleDefinitions(pkg.rules, []);
@@ -169,6 +171,7 @@ const verifyMarketSignature = (pkg, signature, secret) => isRulePackage(pkg)
     : verifyOfficialPluginSignature(pkg, signature, secret);
 
 const reconstructPackageFromRow = (row) => {
+    if (qiwu.isId(row.plugin_id)) return qiwu.source(row);
     const manifest = parseJsonSafe(row.manifest_json, {}) || {};
     if (isRulePackage(manifest)) return manifest;
     return {
@@ -382,7 +385,7 @@ const listMarketPlugins = (db, {
 
         plugins.push({
             pluginId,
-            kind: isRulePackage(latestManifest) ? 'rule' : 'plugin',
+            kind: qiwu.isId(pluginId) ? 'qiwu' : isRulePackage(latestManifest) ? 'rule' : 'plugin',
             name: latestManifest.name || pluginId,
             description: latestManifest.description || '',
             category: latestManifest.category || 'custom',
@@ -480,6 +483,12 @@ const validateMarketInstallableRow = ({ row, deploymentMode, kernelVersion = KER
     }
 
     const manifest = parseJsonSafe(row.manifest_json, {}) || {};
+    if (qiwu.isId(row.plugin_id)) {
+        const pkg = qiwu.source(row);
+        if (!db || !qiwu.validate(pkg).valid || policy.project(db,row.plugin_id).root_id !== qiwu.prefix+pkg.feature) {
+            return policy.denied('班务包来源或规则不匹配',403);
+        }
+    }
     if (isRulePackage(manifest) && !verifyRuleSignature(manifest, row.signature)) {
         return { ok: false, status: 403, code: 'RULE_REVIEW_REQUIRED', error: '规则包签名无效或签发方未受信任' };
     }
@@ -510,7 +519,7 @@ const validateMarketInstallableRow = ({ row, deploymentMode, kernelVersion = KER
  * Install a market plugin and lock its version in class_plugins.
  */
 const installMarketPlugin = (db, {
-    classId,
+    classId, inactive = false,
     teacherId = null,
     pluginId,
     version = null,
@@ -565,7 +574,7 @@ const installMarketPlugin = (db, {
     if (!check.ok) return check;
 
     const conflict = policy.activationConflict(db, classId, cleanPluginId);
-    if (conflict) return conflict;
+    if (conflict && !inactive) return conflict;
     if (db.prepare(
         'SELECT 1 FROM class_plugins WHERE class_id = ? AND plugin_id = ?'
     ).get(classId, cleanPluginId)) {
@@ -578,8 +587,8 @@ const installMarketPlugin = (db, {
     db.transaction(() => {
         db.prepare(`
             INSERT INTO class_plugins (class_id, plugin_id, version, enabled, disabled_reason, config_json)
-            VALUES (?, ?, ?, 1, NULL, ?)
-        `).run(classId, cleanPluginId, targetRow.version, JSON.stringify(defaultCfg));
+            VALUES (?, ?, ?, ?, NULL, ?)
+        `).run(classId, cleanPluginId, targetRow.version, inactive ? 0 : 1, JSON.stringify(defaultCfg));
 
         bumpClassMetaUpdatedAt(db, classId, ts);
     })();
@@ -589,7 +598,7 @@ const installMarketPlugin = (db, {
         classId,
         pluginId: cleanPluginId,
         version: targetRow.version,
-        enabled: true,
+        enabled: !inactive,
         maintenanceStatus: targetRow.maintenance_status || 'active',
         source: targetRow.source,
         visibility: targetRow.visibility
@@ -647,7 +656,7 @@ const upgradeInstalledPlugin = (db, {
         candidates.sort((a, b) => compareSemver(b.version, a.version));
         targetRow = candidates.find((row) => {
             if (compareSemver(row.version, installed.version) <= 0) return false;
-            const res = validateMarketInstallableRow({ row, deploymentMode, kernelVersion, teacherId });
+            const res = validateMarketInstallableRow({ db, classId, row, deploymentMode, kernelVersion, teacherId });
             return res.ok;
         }) || null;
         if (!targetRow) {
@@ -873,6 +882,7 @@ const importOfflinePluginPackage = (db, {
         };
     }
 
+    if (qiwu.isId(pkg.pluginId)) return policy.denied('班务包请通过更新中心投稿审核',403);
     const rulePackage = isRulePackage(pkg);
     const deploymentMode = getDeploymentSettings(db).mode;
     const { requiresSatisfied, requiresReason } = evaluatePackageRequirements(pkg, deploymentMode);
@@ -1059,7 +1069,7 @@ const exportPluginOfflinePackage = (db, { classId = null, pluginId, version = nu
     if (!cleanPluginId) {
         return { ok: false, status: 400, code: 'PLUGIN_ID_REQUIRED', error: '请指定 pluginId' };
     }
-    if (cleanPluginId.startsWith('official.')) {
+    if (cleanPluginId.startsWith('official.') || qiwu.isId(cleanPluginId)) {
         return {
             ok: false,
             status: 400,
@@ -1342,7 +1352,7 @@ const submitPluginToMarket = (db, {
         targetPkg = reconstructPackageFromRow(row);
     }
 
-    if (String(targetPkg.pluginId || '').trim().startsWith('official.')) {
+    if (String(targetPkg.pluginId || '').trim().startsWith('official.') && !qiwu.root(targetPkg.pluginId)) {
         return { ok: false, status: 400, code: 'OFFICIAL_PLUGIN_NOT_SUBMITTABLE', error: '官方核心插件不可投稿' };
     }
 
@@ -1381,7 +1391,7 @@ const submitPluginToMarket = (db, {
         // Keep only validated rule data in the signed release, with reviewer notes kept on the submission.
         delete payloadToStore.signature;
         payloadToStore.rules = validation.rules;
-    } else if (cleanNote && !payloadToStore.submitterNote) {
+    } else if (!qiwu.isId(targetPkg.pluginId) && cleanNote && !payloadToStore.submitterNote) {
         payloadToStore.submitterNote = cleanNote;
     }
 
@@ -1514,7 +1524,7 @@ const reviewMarketSubmission = (db, {
     }
 
     const effectiveSecret = resolveMarketSigningSecret(signingSecret);
-    let signature = targetChannel === 'official_market' && effectiveSecret
+    let signature = !qiwu.isId(pkg.pluginId) && targetChannel === 'official_market' && effectiveSecret
         ? signOfficialPluginPackage(pkg, effectiveSecret)
         : null;
     const rulePackage = isRulePackage(pkg);
@@ -1535,6 +1545,10 @@ const reviewMarketSubmission = (db, {
     delete manifest.uiCode;
     delete manifest.signature;
 
+    if (qiwu.isId(pkg.pluginId)) {
+        const { permissions, emits, requires, subscribes, category } = qiwu.root(project.root_id);
+        Object.assign(manifest,{permissions,emits,requires,subscribes,category});
+    }
     const cleanPluginId = String(pkg.pluginId).trim();
     const cleanVersion = String(pkg.version).trim();
     const original = policy.versions(db, cleanPluginId).find(policy.published);
@@ -1567,7 +1581,7 @@ const reviewMarketSubmission = (db, {
             cleanVersion,
             targetSource,
             targetVisibility,
-            project.owner_id || Number(row.submitter_teacher_id),
+            qiwu.root(cleanPluginId) ? null : (project.owner_id || Number(row.submitter_teacher_id)),
             authorName,
             maintainerName,
             pkg.kernelCompat,

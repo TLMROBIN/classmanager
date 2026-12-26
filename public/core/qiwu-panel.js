@@ -51,7 +51,7 @@
                         if (confirm(r.kind === '匿名表扬' ? '确认将正文公开到本班和教室大屏？' : '确认通过本条申请？')) {
                             send('approve', { id: r.id, points: Number(f.get('points')) });
                         }
-                    }, r.kind === '学生自荐' && input('points', '奖励分值', { type: 'number', min: 0, max: 50, defaultValue: 0 }),
+                    }, r.kind === '学生自荐' && input('points', '奖励分值', { type: 'number', min: 0, max: data.settings.reward, defaultValue: 0 }),
                     h('div', { className: row }, button('通过', null, true), button('驳回', () => send('reject', { id: r.id }))))),
                 orders && !student && !r.archived && r.cost >= 0 && r.status === '已通过' && button('退货退款', () => {
                     if (confirm('确认退回一件未使用商品并按原价退款？')) send('refund', { id: r.id });
@@ -71,10 +71,10 @@
                 h('summary', null, r.name + ' · 今日 ' + Math.floor(r.recent[0].ms / 60000) + ' 分钟 · 连续 ' + r.streak + ' 天'),
                 r.recent.map(d => h('p', { key: d.day }, d.day + ' · ' + Math.floor(d.ms / 60000) + ' 分钟')))));
         const done = data.limit && seconds >= data.limit / 1000;
-        const clock = data.limit === 1500000 ? 1500 - seconds : seconds;
+        const clock = data.pomodoro && data.limit ? data.limit/1000 - seconds : seconds;
         return h('div', { className: 'space-y-3' },
             h('div', { className: 'font-mono text-3xl font-bold' }, Math.floor(clock / 60) + ':' + String(clock % 60).padStart(2, '0')),
-            hint(done ? '本次计时已完成' : data.limit ? (data.running ? '计时中' : '已暂停') : '自由计时单次最长 4 小时，番茄钟倒计时 25 分钟。'),
+            hint(done ? '本次计时已完成' : data.limit ? (data.running ? '计时中' : '已暂停') : `自由计时单次最长 ${data.settings.free} 分钟，番茄钟倒计时 ${data.settings.minutes} 分钟。`),
             h('div', { className: row }, !data.limit || done ? [
                 h('span', { key: 1 }, button('自由计时', () => send('start'), true)),
                 h('span', { key: 2 }, button('开始番茄钟', () => send('start', { pomodoro: true })))
@@ -117,7 +117,7 @@
             (student ? [w.row] : w.rows).filter(Boolean).map((r, i) => h('p', { key: r.id },
                 (student ? '' : (i+1) + '. ') + r.name + ' · ' + (r.team || '未分组') + ' · 岗位 ' + r.bonus + ' · 净变化 ' + r.delta + ' · 合计 ' + r.score)));
         return h('div', { className: 'space-y-3' },
-            hint('按周一至周日汇总。量化分仅用于周评，不改变可兑换余额。'),
+            hint('按周一至周日汇总。净积分按 '+data.settings.weight+' 倍计入周评，不改变可兑换余额。'),
             !student && form(f => send('configure', { base: Number(f.get('base')), roles: Object.fromEntries(data.positions.map(r => [r.id,Number(f.get(r.id))])) }),
                 h('div', { className: row }, input('base','周基础分',{ type: 'number', min: 0, max: 1000, defaultValue: data.current.base }),
                     data.positions.map(p => h('div', { key: p.id }, input(p.id, p.name + '岗位分', { type: 'number', min: 0, max: 50, defaultValue: data.roles?.[p.id] || 0 })))),
@@ -145,7 +145,7 @@
                 reader.onerror = () => setError('无法读取配图');
                 reader.readAsDataURL(file);
             }, input('title','班规标题',{ maxLength: 48, defaultValue: last?.title }),
-            area(4000,'班规正文',last?.body), input('image','选填配图 · PNG 或 JPEG，最多 200 KB',{ type: 'file', required: false, accept: 'image/png,image/jpeg' }),
+            area(data.settings.length,'班规正文',last?.body), input('image','选填配图 · PNG 或 JPEG，最多 200 KB',{ type: 'file', required: false, accept: 'image/png,image/jpeg' }),
             last?.image && h('label', null, h('input', { type:'checkbox', name:'remove' }), ' 移除旧图'),
             hint('新一体机显示标题及前 160 字。学生端显示最新全文。'), button('发布班规', null, true)),
             empty(data.versions),
@@ -159,7 +159,7 @@
         return h('div', { className: 'space-y-3 qiwu-reports' },
             !student && form(f => confirm('将把成长摘要和个人成绩发给所选学生，确认发送？') && send('publish', { id: f.get('person'), note: f.get('content') }),
                 choices('person','接收学生', [['','请选择学生'], ...data.roster.map(r => [r.id, r.name + ' · ' + (r.team || '未分组') + ' · ' + r.id.slice(-5)])]),
-                area(500, '写给该学生的寄语'), hint('仅本人可见，附成长摘要和最近六次考试的个人分数。'),
+                area(data.settings.length, '写给该学生的寄语'), hint('仅本人可见，附成长摘要'+(data.settings.exams?'和最近 '+data.settings.exams+' 次考试的个人分数。':'。')),
                 h('div', { className: row }, button('发送给该生', null, true), data.list.some(r => !r.withdrawn) && button('打印已发布报告', () => window.print()))),
             empty(data.list), data.list.map(r => h('article', { key: r.reportId, className: card + (r.withdrawn ? ' qiwu-withdrawn' : ' qiwu-print') },
                 h('strong', null, r.name + ' · ' + when(r.time) + (r.withdrawn ? ' · 已撤回' : '')),
@@ -188,6 +188,7 @@
         const [notice, setNotice] = useState('');
         const requestNo = React.useRef(0);
         const active = keys.includes(key);
+        const [activeIds,setActiveIds] = useState({});
         async function run(action, fields = {}) {
             const n = ++requestNo.current;
             setBusy(true);
@@ -196,15 +197,17 @@
             try {
                 let allowed = studentKeys;
                 if (!student) {
-                    if (action === 'toggle') await apiRequest('/api/teacher/plugins/official.qiwu-' + key + '/toggle',
+                    if (action === 'toggle') await apiRequest('/api/teacher/plugins/' + (activeIds[key] || 'official.qiwu-'+key) + '/toggle',
                         { method:'PUT', body: { enabled: !active } });
                     const res = await apiRequest('/api/teacher/plugins');
-                    allowed = Object.keys(labels).filter(k => res.plugins.some(p => p.pluginId === 'official.qiwu-' + k && p.enabled));
+                    const ids = Object.fromEntries(res.plugins.filter(p=>p.enabled && p.qiwuKey).map(p=>[p.qiwuKey,p.pluginId]));
+                    if (n === requestNo.current) setActiveIds(ids);
+                    allowed = Object.keys(ids);
                 }
                 if (n !== requestNo.current) return;
                 setKeys(allowed);
                 if (!allowed.includes(key)) return setData(null);
-                const opts = action && action !== 'toggle' ? { method: 'POST', body: { action, revision: data.revision || 0, ...fields } } : {};
+                const opts = action && action !== 'toggle' ? { method: 'POST', body: { action, release:data.release, revision: data.revision || 0, ...fields } } : {};
                 let next;
                 if (student) {
                     const res = await apiJson('/api/student/qiwu/' + key, opts);
@@ -241,6 +244,7 @@
             h('div', { className: row }, h('h3', { className: 'text-lg font-bold' }, labels[key]),
                 !student && button(active ? '本班停用' : '本班启用', () => run('toggle'), !active),
                 button('刷新', () => run())),
+            active && data && hint(data.name+' · v'+data.release.split('@')[1]),
             !student && !active && hint('本班尚未启用。启用后学生重新进入学生端即可使用，停用保留历史。'),
             error && h('p', { role:'alert', className: 'text-red-600' }, error),
             h('div', { role:'status', className: 'text-sm text-green-700' }, busy ? '加载中…' : notice),

@@ -478,10 +478,30 @@ const registerStage4Routes = ({
             kernelVersion: KERNEL_VERSION,
             signingSecret
         });
+        const delegates = new Map(db.prepare(`SELECT p.plugin_id,u.username FROM plugin_projects p
+            JOIN users u ON u.id=p.delegate_id WHERE p.plugin_id LIKE 'official.qiwu-%'`).all()
+            .map(r=>[r.plugin_id,r.username]));
+        for (const item of result.plugins) if (item.pluginId.startsWith('official.qiwu-')) {
+            item.authorizedMaintainer = delegates.get(item.pluginId) || '';
+        }
         return res.json({
             success: true,
             ...result
         });
+    });
+
+    app.put('/api/admin/market/:pluginId/qiwu-maintainer', authMiddleware, adminMiddleware, (req,res) => {
+        const id=req.params.pluginId;
+        if (!require('./qiwu-packages').root(id) || typeof req.body?.username!=='string') {
+            return res.status(400).json({error:'请指定原版班务插件和维护教师'});
+        }
+        const name = req.body.username.trim();
+        const user = name && db.prepare("SELECT id FROM users WHERE username=? AND role='user'").get(name);
+        if (name && !user) return res.status(400).json({error:'未找到该教师登录名'});
+        db.prepare(`INSERT INTO plugin_projects(plugin_id,root_id,owner_id,delegate_id,fork_policy)
+            VALUES(?,?,0,?,'share') ON CONFLICT(plugin_id) DO UPDATE SET delegate_id=excluded.delegate_id`)
+            .run(id,id,user?.id || null);
+        return res.json({success:true});
     });
 
     app.put('/api/admin/market/:pluginId/governance', authMiddleware, adminMiddleware, (req, res) => {

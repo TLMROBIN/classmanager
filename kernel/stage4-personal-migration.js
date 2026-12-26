@@ -134,6 +134,13 @@ const runPersonalQuickSetup = (db, {
     }
 
     const targetClassId = targetClassRow.id;
+    for (const {pluginId} of OFFICIAL_PLUGINS) {
+        const enable = Array.isArray(enabledPlugins) ? enabledPlugins.includes(pluginId) : enabledPlugins?.[pluginId];
+        if (enable && pluginId.startsWith('official.qiwu-')) {
+            const conflict = policy.activationConflict(db,targetClassId,pluginId);
+            if (conflict) return conflict;
+        }
+    }
 
     const txSummary = db.transaction(() => {
         ensureOfficialPluginCatalog(db);
@@ -481,7 +488,7 @@ const exportClassMigrationBundle = (db, {
             disabledReason: row.disabled_reason || null,
             config: stripSensitiveKeysDeep(parseJsonSafe(row.config_json, {}) || {})
         };
-        if (!row.plugin_id.startsWith('official.') && row.manifest_json) {
+        if (!row.plugin_id.startsWith('official.') && !row.plugin_id.startsWith('qiwu.') && row.manifest_json) {
             entry.packageSnapshot = {
                 pluginId: row.plugin_id,
                 version: row.version,
@@ -735,7 +742,7 @@ const importClassMigrationBundle = (db, {
         if (!isPlainObject(p) || !p.pluginId || !p.version) continue;
         const cleanPid = String(p.pluginId).trim();
         const cleanVer = String(p.version).trim();
-        if (cleanPid.startsWith('official.') || !isPlainObject(p.packageSnapshot)) continue;
+        if (cleanPid.startsWith('official.') || cleanPid.startsWith('qiwu.') || !isPlainObject(p.packageSnapshot)) continue;
 
         const snap = p.packageSnapshot;
         const snapManifest = isPlainObject(snap.manifest) ? { ...snap.manifest } : {};
@@ -801,6 +808,7 @@ const importClassMigrationBundle = (db, {
             db.prepare('DELETE FROM enrollment_roles WHERE enrollment_id IN (SELECT id FROM class_enrollments WHERE class_id = ?)').run(effectiveClassId);
             db.prepare('DELETE FROM class_roles WHERE class_id = ?').run(effectiveClassId);
             db.prepare('DELETE FROM class_enrollments WHERE class_id = ?').run(effectiveClassId);
+            db.prepare('DELETE FROM plugin_update_state WHERE class_id = ?').run(effectiveClassId);
             db.prepare('DELETE FROM class_plugins WHERE class_id = ?').run(effectiveClassId);
             db.prepare('DELETE FROM plugin_storage WHERE class_id = ?').run(effectiveClassId);
 
@@ -1083,7 +1091,14 @@ const importClassMigrationBundle = (db, {
             const cleanPid = String(p.pluginId).trim();
             const cleanVer = String(p.version).trim();
             const project = cleanPid.startsWith('official.') ? {} : policy.project(db, cleanPid);
-            if (project.parent_id || (p.enabled && policy.activationConflict(db, effectiveClassId, cleanPid))) continue;
+            if (cleanPid.startsWith('qiwu.')) {
+                // Rule packages are local to the reviewing school. Never trust a bundle to supply executable content or grants.
+                const row = db.prepare('SELECT * FROM plugin_packages WHERE plugin_id=? AND version=?').get(cleanPid,cleanVer);
+                if (!project.parent_id || !require('./stage4-market').validateMarketInstallableRow({
+                    db,row,classId:effectiveClassId,teacherId:operatorId,deploymentMode:getDeploymentSettings(db).mode
+                }).ok) continue;
+            } else if (project.parent_id) continue;
+            if (p.enabled && policy.activationConflict(db, effectiveClassId, cleanPid)) continue;
             const validatedPkg = validatedCustomPackages.get(`${cleanPid}@${cleanVer}`);
             if (validatedPkg && (!project.owner_id || policy.canMaintain(project, operatorId))) {
                 insertPackageIgnoreStmt.run(

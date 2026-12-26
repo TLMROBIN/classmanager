@@ -1802,6 +1802,99 @@ test('Stage 3 end-to-end: customization ladder, custom registers, rules engine, 
         await teacher('orders', refund, 200, { 'X-Maintenance-Token': maintToken });
         await teacher('orders', refund, 409, { 'X-Maintenance-Token': maintToken });
         assert.equal((await call(a, 'student/me')).student.balance, before + 2);
+        const admin = accessCookieOf(await request(baseUrl,'/api/auth/login',{
+            method:'POST',body:{username:'admin',password:'AdminPass123'}
+        }));
+        await call(admin,'admin/deployment',{mode:'school',schoolName:'测试学校'},200,{},'PUT');
+        const center = 'teacher/market/updates';
+        const act = (id,action,fields={},status=200)=>call(teacherCookie,center,{pluginId:id,action,...fields},status);
+        const submit = (pkg,privateCopy=false,status=201)=>call(teacherCookie,'teacher/market/submissions',{
+            pkg,privateCopy,note:'测试独立发布',targetChannel:privateCopy?'school_market':'official_market'
+        },status);
+        const approve = (sub,status=200)=>call(admin,'admin/market/submissions/'+sub.submission.id+'/review',{decision:'approve'},status);
+        const assign = (id,username)=>call(admin,'admin/market/'+id+'/qiwu-maintainer',{username},200,{},'PUT');
+        const params = {week:['weight',2],requests:['reward',3],timer:['minutes',15],rules:['preview',0],
+            orders:['daily',1],reports:['exams',0],inbox:['count',1]};
+        const releases = (await call(teacherCookie,center)).items.filter(x=>x.feature);
+        assert.equal(releases.length,7);
+        const originalBalance = (await call(a,'student/me')).student.balance;
+        for (const original of releases) {
+            const {id,feature} = original;
+            const [k,v] = params[feature];
+            assert.equal(original.canFork,true);
+            await act(id,'edit',{},403);
+            const {draft} = await act(id,'fork');
+            const forkId = draft.pluginId;
+            draft.settings[k]=v;
+            await submit({...draft,serverCode:'void 0'},true,400);
+            await submit({...draft,settings:{...draft.settings,[k]:999999}},true,400);
+            await approve(await submit(draft,true));
+            await act(forkId,'collect',{target:'1.0.0'});
+            if (feature==='week') {
+                const trial = await act(forkId,'trial');
+                assert.ok(trial.rows.length>0);
+                assert.ok(trial.rows.every(r=>Number.isFinite(r.before) && Number.isFinite(r.after)));
+            }
+            await act(forkId,'toggle',{version:'1.0.0'},409);
+            await act(forkId,'switch',{version:'1.0.0',from:id+'@1.0.0'});
+            const switched = await student(feature);
+            assert.equal(switched.release,forkId+'@1.0.0');
+            assert.equal(switched.settings[k],v);
+            assert.equal((await call(a,'student/me')).class.qiwu.length,7);
+            if(feature==='timer') {
+                const session=await student('timer',{action:'start',revision:switched.revision,pomodoro:true});
+                assert.equal(session.limit,900000);
+            }
+            if(feature==='week') {
+                assert.equal(switched.history[0].row.id,zhangEnrId);
+                assert.equal(switched.current.base,80);
+            }
+            if(feature==='orders') await call(a,path,redemption,429);
+            if(feature==='inbox') assert.equal(switched.entries.length,1);
+            await act(id,'switch',{version:'1.0.0',from:forkId+'@1.0.0'});
+            await assign(id,'teacher_s3');
+            const adminList=await call(admin,'admin/market');
+            assert.equal(adminList.plugins.find(item=>item.pluginId===id).authorizedMaintainer,'teacher_s3');
+            const edit = await act(id,'edit');
+            assert.equal(edit.draft.version,'1.0.1');
+            edit.draft.settings[k]=v;
+            const sub=await submit(edit.draft);
+            if (feature==='week') {
+                await assign(id,'');
+                await approve(sub,403);
+                await assign(id,'teacher_s3');
+            }
+            await approve(sub);
+            await submit(edit.draft,false,409);
+            const all = (await call(teacherCookie,center)).items;
+            assert.equal(all.find(x=>x.id===forkId).upstream,'1.0.1');
+            assert.equal(all.find(x=>x.id===id).changes['settings.'+k][1],v);
+            assert.equal((await student(feature)).release,id+'@1.0.0');
+            await act(id,'schedule',{version:'1.0.0',target:'1.0.1'});
+            await act(id,'cancel',{version:'1.0.0'});
+            await act(id,'upgrade',{version:'1.0.0',target:'1.0.1'});
+            assert.equal((await student(feature)).settings[k],v);
+            if (feature==='timer') {
+                const running = await student(feature);
+                assert.equal(running.limit,900000);
+                await student('timer',{action:'finish',revision:running.revision,release:id+'@1.0.0'},409);
+                await student('timer',{action:'finish',revision:running.revision,release:running.release});
+            }
+            await act(id,'rollback',{version:'1.0.1',target:'1.0.0'});
+            assert.equal((await student(feature)).settings[k],original.settings[k]);
+            if (feature==='rules') {
+                const shared = { ...draft,version:'1.0.1',name:'公开班规' };
+                const queued = await call(teacherCookie,'teacher/market/submissions',{
+                    pkg:shared,targetChannel:'school_market',note:'分享审核'
+                },201);
+                assert.ok(!(await call(teacherCookie,'teacher/market')).plugins.some(p=>p.pluginId===forkId));
+                await approve(queued);
+                assert.ok((await call(teacherCookie,'teacher/market')).plugins.some(p=>p.pluginId===forkId));
+                await act(forkId,'upgrade',{version:'1.0.0',target:'1.0.1'});
+                assert.equal((await student(feature)).release,id+'@1.0.0');
+            }
+        }
+        assert.equal((await call(a,'student/me')).student.balance,originalBalance);
         for (const p of options) await toggle(p.pluginId, false);
         await student('requests', undefined, 403);
     });

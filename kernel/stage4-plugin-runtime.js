@@ -131,7 +131,7 @@ const loadInstalledL3Plugin = (db, classId, pluginId, kernelVersion = KERNEL_VER
     if (!cleanClassId) {
         return { ok: false, status: 400, code: 'CLASS_ID_REQUIRED', error: '缺少班级标识' };
     }
-    if (!cleanPluginId || cleanPluginId.startsWith('official.') || cleanPluginId.startsWith('rules.')) {
+    if (!cleanPluginId || cleanPluginId.startsWith('official.') || cleanPluginId.startsWith('qiwu.') || cleanPluginId.startsWith('rules.')) {
         return { ok: false, status: 400, code: 'NOT_L3_PLUGIN', error: '仅支持 L3 自定义插件运行时' };
     }
 
@@ -458,6 +458,7 @@ const listRunnableL3PluginsForTerminal = (db, {
         WHERE cp.class_id = ?
           AND cp.enabled = 1
           AND cp.plugin_id NOT LIKE 'official.%'
+          AND cp.plugin_id NOT LIKE 'qiwu.%'
         ORDER BY cp.rowid ASC
     `).all(cleanClassId);
 
@@ -546,7 +547,7 @@ const listRunnableL3PluginsForTerminal = (db, {
 const getClassPluginConfig = (db, classId, pluginId) => {
     const cleanClassId = String(classId || '').trim();
     const cleanPluginId = String(pluginId || '').trim();
-    if (!cleanClassId || !cleanPluginId || cleanPluginId.startsWith('official.')) {
+    if (!cleanClassId || !cleanPluginId || cleanPluginId.startsWith('official.') || cleanPluginId.startsWith('qiwu.')) {
         return { ok: false, status: 400, code: 'NOT_L3_PLUGIN', error: '仅支持读取 L3 插件配置' };
     }
 
